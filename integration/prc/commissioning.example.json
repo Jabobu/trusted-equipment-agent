@@ -1,0 +1,26 @@
+{
+  "schema": "prc_commissioning_values/v1",
+  "description": "Reviewed commissioning values for `python -m runtime.prc.deployment_manifest generate --commissioning FILE`. Copy this file, replace every value with this installation's, and keep the copy with the site's public inputs. ethernet: the direct PRC data link as `ip -br link` / `ip -br addr` report it on each host (lowercase MAC; the IPv4 must equal ros_link.*_ipv4 and the address in that host's DDS profile). jetson_coordinator_image_id/platform: `docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}'` of the reviewed coordinator image (jetson.coordinator.image_id). ta_binary_sha256: SHA-256 of the installed signed Lease Execution TA (tee.trusted_applications). ta_uuid and receipt_issuer_uuid: the admitted Lease Execution TA UUID. receipt_issuer_certification: SHA-256 of the admission certificate, of the measurement policy passed to the admission ceremony, and of the preserved receipt public key X||Y. registration (optional, public on-chain values only): registry_address, cell_commitment, registration_transaction (0x + 64 hex), registration_manifest_sha256 (64 hex) and canonical_block. All-zero digests are placeholders; the generator refuses them.",
+  "ethernet": {
+    "workstation": {
+      "interface": "eth0",
+      "mac": "02:00:00:00:00:01",
+      "ipv4": "192.0.2.1"
+    },
+    "jetson": {
+      "interface": "eth0",
+      "mac": "02:00:00:00:00:02",
+      "ipv4": "192.0.2.2"
+    }
+  },
+  "jetson_coordinator_image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "jetson_coordinator_image_platform": "linux/arm64",
+  "ta_binary_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "ta_uuid": "877663a7-e7d8-4e3d-82f9-0c1b078f3075",
+  "receipt_issuer_uuid": "877663a7-e7d8-4e3d-82f9-0c1b078f3075",
+  "receipt_issuer_certification": {
+    "certificate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "measurement_policy_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "preserved_receipt_xy_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

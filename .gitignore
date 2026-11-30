@@ -1,0 +1,76 @@
+# Installed dependencies and caches
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Generated build products
+build/
+dist/
+target/
+artifacts/
+codegenCache.json
+*.o
+*.so
+*.cmd
+*.d
+*.dmp
+*.elf
+*.map
+*.ta
+runtime/cell/tee/host/tee_helper
+runtime/cell/tee/host/usr/
+runtime/cell/tee/ta/dyn_list
+runtime/cell/tee/ta/ta.lds
+
+# Acquired packages and staged build contexts (docker/*.lock* are metadata only)
+*.deb
+*.whl
+context-manifest.json
+
+# Local run output and private state
+results/
+*.log
+aztec/distributed_signoff/
+aztec/pxe_data_*/
+aztec/wallet_data_*/
+aztec/data/*.json
+aztec/data/*.hex
+*private_state.json
+*comms_key.json
+server.key
+server.crt
+*.private.key
+*.secret.key
+*.private.pem
+*.secret.pem
+*.p12
+*.pfx
+availability.json
+pxe_queue.jsonl
+coordinator_runtime/
+# Runtime receipt stores; protocol/receipts contains required source.
+receipts/
+!protocol/receipts/
+!protocol/receipts/*.py
+
+# Editor and assistant state
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~
+local_tmp/
+TRASH/
+
+# Private PRC setup, keys and evidence.
+.prc-local/
+
+# Local skills and environment configuration.
+skills/
+SKILL.md
+.env
+.env.*
+!.env.example

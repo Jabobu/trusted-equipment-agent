@@ -1,0 +1,18 @@
+--- a/core/pta/tegra/jetson_ftpm_helper_pta.c
++++ b/core/pta/tegra/jetson_ftpm_helper_pta.c
+@@ -730,8 +730,13 @@ static TEE_Result jetson_ftpm_helper_pta_init(void)
+ {
+ 	TEE_Result rc = TEE_SUCCESS;
+ 
+-	/* Launch fTPM TA */
+-	rc = init_ftpm_ta();
++	/*
++	 * Skip fTPM TA launch — we only need fuse queries (ECID/SN)
++	 * which do not depend on the ms-tpm TA.  Calling init_ftpm_ta()
++	 * without the ms-tpm early TA hangs on tee_ta_open_session with
++	 * TEE_TIMEOUT_INFINITE.
++	 */
++	rc = TEE_ERROR_ITEM_NOT_FOUND;  /* drives is_ready = false */
+ 
+ 	/* Initialize fTPM properties */
+ 	memset(&ftpm_property, 0, sizeof(ftpm_property_t));

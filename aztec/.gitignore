@@ -1,0 +1,10 @@
+node_modules
+**/target/
+**/codegenCache.json
+**/artifacts/
+store/
+pxe/
+barretenberg-debug.*
+data/*.json
+data/*.hex
+!data/.gitkeep

@@ -1,0 +1,8 @@
+[workspace]
+members = [
+    "receipt_lib",
+    "base_cosig_receipt_only",
+    "device_reg",
+    "accept_and_open",
+    "terminal_release",
+]

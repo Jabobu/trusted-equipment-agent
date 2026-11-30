@@ -1,0 +1,28 @@
+# Template: replace CELL_GROUP with the cell service group and install as root to
+# /etc/systemd/system/lease-scoped-dockerd.service (root:root 0644).
+# Every path the root daemon reads or writes has root-controlled ancestors, so the
+# cell user can reach only the group-scoped socket and can never replace the
+# configuration, storage, binaries or runtime state:
+#   /opt/lease-scoped-docker/bin/      static Docker binaries (root:root 0755)
+#   /etc/lease-scoped-docker/daemon.json   from boot/daemon.json.example (root:root 0644)
+#   /var/lib/lease-scoped-docker/      image and container storage (root:root 0700)
+#   /run/lease-scoped-docker/          socket, exec root and PID file (systemd RuntimeDirectory)
+# The network policy lives in the flags below, never in daemon.json (dockerd
+# refuses a setting given both ways).
+[Unit]
+Description=Scoped Docker daemon for the lease cell
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+UMask=0077
+RuntimeDirectory=lease-scoped-docker
+RuntimeDirectoryMode=0755
+Environment=PATH=/opt/lease-scoped-docker/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/lease-scoped-docker/bin/dockerd --config-file=/etc/lease-scoped-docker/daemon.json --data-root=/var/lib/lease-scoped-docker --exec-root=/run/lease-scoped-docker/exec --pidfile=/run/lease-scoped-docker/dockerd.pid --host=unix:///run/lease-scoped-docker/docker.sock --group=CELL_GROUP --bridge=none --iptables=false --ip6tables=false --ip-forward=false --ip-masq=false --userland-proxy=false
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

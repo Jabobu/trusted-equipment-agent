@@ -1,0 +1,14 @@
+[package]
+name = "DeviceRegistry"
+type = "contract"
+authors = [""]
+
+[dependencies]
+# The v6 Token imports Aztec.nr by a relative path within the node release.
+# Resolve both contracts against that same source to keep their Noir types identical.
+aztec = { git = "https://github.com/aztec-labs-eng/aztec-node", tag = "v6.0.0", directory = "noir-projects/aztec-nr/aztec" }
+bb_proof_verification = { git = "https://github.com/AztecProtocol/aztec-packages", tag = "v6.0.0", directory = "barretenberg/noir/bb_proof_verification" }
+# B4f: nested private call from release_after_terminal_receipt back into
+#      ManufacturingChannel.spend_release_ticket preserves ticket provenance.
+manufacturing_channel = { path = "../contract" }
+receipt_lib = { path = "../circuit/receipt_lib" }

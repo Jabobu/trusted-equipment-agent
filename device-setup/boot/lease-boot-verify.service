@@ -1,0 +1,13 @@
+[Unit]
+Description=Mark a slot-A boot successful (nvbootctrl verify only)
+# When nv-l4t-bootloader-config.service is masked to prevent automatic firmware
+# capsule updates over a custom OP-TEE slot, every reboot without verification
+# decrements the active slot retry counter until UEFI fails over to slot B.
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'slot=$(/usr/sbin/nvbootctrl get-current-slot); if [ "$slot" = 0 ]; then exec /usr/sbin/nvbootctrl verify; else echo "booted on slot $slot: refusing to verify; restore slot A (see device-setup/README.md)" >&2; exit 1; fi'
+
+[Install]
+WantedBy=multi-user.target

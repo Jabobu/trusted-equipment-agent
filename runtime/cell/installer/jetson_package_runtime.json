@@ -1,0 +1,21 @@
+{
+  "schema_version": "stage_e_public_runtime/v7",
+  "status": "candidate_pending_final_commissioning_and_actor_validation",
+  "controller_scene_commit": "def2dfcffed402d544969be35442a4e795e08523",
+  "ros_base_index": "ros:jazzy-ros-base@sha256:8eed0a4669bbf43ee331878a4c39bd8ebddea8e3312a58b4fae8edb14526b617",
+  "ros_base_arm64_manifest": "sha256:1db94fb5490d0a9c5485e27624c9cf26206c6ff4b26136291628ce8de14f7a6c",
+  "jetson_prc_image_platform": "linux/arm64",
+  "jetson_prc_image_selection": "site-built: each site builds docker/PRC.Dockerfile offline from a context staged by docker/stage_prc_context.py and records the local image ID and platform in jetson.coordinator.image_id and image_platform (lease_coordinator_config/v8) and in its private build receipt; no image ID ships in the release",
+  "jetson_prc_dockerfile_sha256": "83e56ccad7e8006f0f201a938ef61cd0477a9272c9b6edcdd2a7ed726cca1fe1",
+  "jetson_prc_apt_lock_sha256": "94b7bfb6475879d95ee858a7bed35132c039f7475126765a06ef5bfd31ae577a",
+  "jetson_prc_wheel_lock_sha256": "fa3086653e439e176a1e8b1df827cd957ac618a30880d88107d833296fd06a22",
+  "jetson_prc_requirements_sha256": "a80e40a88c6cb291cc3e8e2757c328aa5382976a99f18c8388e9a8d052e90b5d",
+  "jetson_prc_image_check_sha256": "033b290ce3f16e9a29e12e6f4600426035197c256dc340cf22eb89af4db81f16",
+  "jetson_prc_apt_snapshot": "https://snapshot.ubuntu.com/ubuntu/20261106T100000Z/",
+  "aztec_image_index": "azteclabs/aztec:6.0.0@sha256:59b10cc8e89bb9226db1f771a5abbe5d5f8d71483c00c7472187e6ddc7adab8d",
+  "aztec_image_arm64_manifest": "sha256:ba5008442753965dba3f6cc61785cf1a9595c6d3b4d63d189963bf917c96af52",
+  "node_version": "v24.15.0",
+  "node_arm64_sha256": "d0b9f94a9771bba3c30a54f0aee622fa0bee37be684cc1df6da2d3448606d98d",
+  "noir_execute_arm64_sha256": "5a1cb8f8b79a5d1485e848d5720f17828ac5e78b33088a08def1393e4edc8c33",
+  "bb_arm64_sha256": "d43cdeac2e1506ee751e4428ebec224884108957dfaedcf69170671548b35b97"
+}

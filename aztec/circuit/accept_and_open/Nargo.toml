@@ -1,0 +1,8 @@
+[package]
+name = "accept_and_open"
+type = "bin"
+authors = [""]
+
+[dependencies]
+receipt_lib = { path = "../receipt_lib" }
+poseidon = { tag = "v0.3.0", git = "https://github.com/noir-lang/poseidon" }

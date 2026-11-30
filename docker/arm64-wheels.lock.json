@@ -1,0 +1,245 @@
+{
+  "about": "Metadata only: the exact PyPI wheels installed into /opt/prc for the PRC coordinator image. prc-requirements.lock is generated from this file (docker/stage_prc_context.py refuses any difference). No wheel is tracked in the repository.",
+  "inherited_note": "Provided by the pinned base image through --system-site-packages; their dpkg owners are in arm64-apt.lock.json inherited_base_packages. The image check requires these versions, locations and owners.",
+  "inherited_system_distributions": [
+    {
+      "dpkg_package": "python3-iniconfig",
+      "dpkg_version": "1.1.1-2",
+      "location": "/usr/lib/python3/dist-packages",
+      "name": "iniconfig",
+      "required_by": [
+        "pytest"
+      ],
+      "version": "1.1.1"
+    },
+    {
+      "dpkg_package": "python3-packaging",
+      "dpkg_version": "24.0-1",
+      "location": "/usr/lib/python3/dist-packages",
+      "name": "packaging",
+      "required_by": [
+        "pytest"
+      ],
+      "version": "24.0"
+    },
+    {
+      "dpkg_package": "python3-six",
+      "dpkg_version": "1.16.0-4",
+      "location": "/usr/lib/python3/dist-packages",
+      "name": "six",
+      "required_by": [
+        "ecdsa"
+      ],
+      "version": "1.16.0"
+    }
+  ],
+  "install": "/opt/prc/bin/pip install --no-cache-dir --no-index --find-links /tmp/stage/wheels --no-deps --ignore-installed --require-hashes --only-binary :all: -r /tmp/stage/prc-requirements.lock",
+  "schema_version": "prc_arm64_wheel_lock/v1",
+  "target": {
+    "abi": "cp312",
+    "installer": "pip 24.0 from python3-pip-whl 24.0+dfsg-1ubuntu1.3 (ensurepip in python3 -m venv)",
+    "platform": "linux/arm64",
+    "python": "CPython 3.12.3 (base image /usr/bin/python3)",
+    "system_site_packages": true,
+    "venv": "/opt/prc"
+  },
+  "top_level": [
+    "cbor2",
+    "cryptography",
+    "ecdsa",
+    "pycose",
+    "pytest"
+  ],
+  "wheels": [
+    {
+      "filename": "asn1crypto-1.5.1-py2.py3-none-any.whl",
+      "name": "asn1crypto",
+      "requires_dist": [],
+      "requires_python": null,
+      "sha256": "db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67",
+      "size": 105045,
+      "url": "https://files.pythonhosted.org/packages/c9/7f/09065fd9e27da0eda08b4d6897f1c13535066174cc023af248fc2a8d5e5a/asn1crypto-1.5.1-py2.py3-none-any.whl",
+      "version": "1.5.1"
+    },
+    {
+      "filename": "attrs-26.1.0-py3-none-any.whl",
+      "name": "attrs",
+      "requires_dist": [],
+      "requires_python": ">=3.9",
+      "sha256": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309",
+      "size": 67548,
+      "url": "https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl",
+      "version": "26.1.0"
+    },
+    {
+      "filename": "cbor2-6.1.5-cp312-cp312-manylinux_2_28_aarch64.whl",
+      "name": "cbor2",
+      "requires_dist": [],
+      "requires_python": ">=3.10",
+      "sha256": "f8f85a49db66df77546d278de4d249772a4557d715df07ba8ae155cfa6a7fb31",
+      "size": 451924,
+      "url": "https://files.pythonhosted.org/packages/fa/1b/a58d72ecbe15273e4e4842ac2149361e2bc0ad75fcab117c06da3c31782f/cbor2-6.1.5-cp312-cp312-manylinux_2_28_aarch64.whl",
+      "version": "6.1.5"
+    },
+    {
+      "filename": "certvalidator-0.11.1-py2.py3-none-any.whl",
+      "name": "certvalidator",
+      "requires_dist": [
+        "asn1crypto (>=0.18.1)",
+        "oscrypto (>=0.16.1)"
+      ],
+      "requires_python": null,
+      "sha256": "77520b269f516d4fb0902998d5bd0eb3727fe153b659aa1cb828dcf12ea6b8de",
+      "size": 31458,
+      "url": "https://files.pythonhosted.org/packages/5a/e5/7f18a038f5951318234215403c396cf078e1bef7700a1a8527149e6bc72a/certvalidator-0.11.1-py2.py3-none-any.whl",
+      "version": "0.11.1"
+    },
+    {
+      "filename": "cffi-2.1.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+      "name": "cffi",
+      "requires_dist": [
+        "pycparser; implementation_name != \"PyPy\""
+      ],
+      "requires_python": ">=3.10",
+      "sha256": "68e62fe11f30d5ca8289242866f0a5291402d8529ca2178ab8afc5c9694ae890",
+      "size": 222389,
+      "url": "https://files.pythonhosted.org/packages/44/de/f98430906df1545ffde0d543dd124a7a439bc2cd32b36b9c53f805df7333/cffi-2.1.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+      "version": "2.1.1"
+    },
+    {
+      "filename": "cryptography-46.0.7-cp38-abi3-manylinux_2_34_aarch64.whl",
+      "name": "cryptography",
+      "requires_dist": [
+        "cffi>=1.14; python_full_version == \"3.8.*\" and platform_python_implementation != \"PyPy\"",
+        "cffi>=2.0.0; python_full_version >= \"3.9\" and platform_python_implementation != \"PyPy\"",
+        "typing-extensions>=4.13.2; python_full_version < \"3.11\"",
+        "bcrypt>=3.1.5; extra == \"ssh\"",
+        "nox[uv]>=2024.4.15; extra == \"nox\"",
+        "cryptography-vectors==46.0.7; extra == \"test\"",
+        "pytest>=7.4.0; extra == \"test\"",
+        "pytest-benchmark>=4.0; extra == \"test\"",
+        "pytest-cov>=2.10.1; extra == \"test\"",
+        "pytest-xdist>=3.5.0; extra == \"test\"",
+        "pretend>=0.7; extra == \"test\"",
+        "certifi>=2024; extra == \"test\"",
+        "pytest-randomly; extra == \"test-randomorder\"",
+        "sphinx>=5.3.0; extra == \"docs\"",
+        "sphinx-rtd-theme>=3.0.0; extra == \"docs\"",
+        "sphinx-inline-tabs; extra == \"docs\"",
+        "pyenchant>=3; extra == \"docstest\"",
+        "readme-renderer>=30.0; extra == \"docstest\"",
+        "sphinxcontrib-spelling>=7.3.1; extra == \"docstest\"",
+        "build>=1.0.0; extra == \"sdist\"",
+        "ruff>=0.11.11; extra == \"pep8test\"",
+        "mypy>=1.14; extra == \"pep8test\"",
+        "check-sdist; extra == \"pep8test\"",
+        "click>=8.0.1; extra == \"pep8test\""
+      ],
+      "requires_python": "!=3.9.0,!=3.9.1,>=3.8",
+      "sha256": "abad9dac36cbf55de6eb49badd4016806b3165d396f64925bf2999bcb67837ba",
+      "size": 4271955,
+      "url": "https://files.pythonhosted.org/packages/92/49/819d6ed3a7d9349c2939f81b500a738cb733ab62fbecdbc1e38e83d45e12/cryptography-46.0.7-cp38-abi3-manylinux_2_34_aarch64.whl",
+      "version": "46.0.7"
+    },
+    {
+      "filename": "ecdsa-0.19.1-py2.py3-none-any.whl",
+      "name": "ecdsa",
+      "requires_dist": [
+        "six>=1.9.0",
+        "gmpy; extra == \"gmpy\"",
+        "gmpy2; extra == \"gmpy2\""
+      ],
+      "requires_python": "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,>=2.6",
+      "sha256": "30638e27cf77b7e15c4c4cc1973720149e1033827cfd00661ca5c8cc0cdb24c3",
+      "size": 150607,
+      "url": "https://files.pythonhosted.org/packages/cb/a3/460c57f094a4a165c84a1341c373b0a4f5ec6ac244b998d5021aade89b77/ecdsa-0.19.1-py2.py3-none-any.whl",
+      "version": "0.19.1"
+    },
+    {
+      "filename": "oscrypto-1.3.0-py2.py3-none-any.whl",
+      "name": "oscrypto",
+      "requires_dist": [
+        "asn1crypto (>=1.5.1)"
+      ],
+      "requires_python": null,
+      "sha256": "2b2f1d2d42ec152ca90ccb5682f3e051fb55986e1b170ebde472b133713e7085",
+      "size": 194553,
+      "url": "https://files.pythonhosted.org/packages/01/7c/fa07d3da2b6253eb8474be16eab2eadf670460e364ccc895ca7ff388ee30/oscrypto-1.3.0-py2.py3-none-any.whl",
+      "version": "1.3.0"
+    },
+    {
+      "filename": "pluggy-1.7.0-py3-none-any.whl",
+      "name": "pluggy",
+      "requires_dist": [],
+      "requires_python": ">=3.10",
+      "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec",
+      "size": 27082,
+      "url": "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl",
+      "version": "1.7.0"
+    },
+    {
+      "filename": "pycose-1.1.0-py3-none-any.whl",
+      "name": "pycose",
+      "requires_dist": [
+        "cryptography",
+        "cbor2",
+        "ecdsa",
+        "attrs",
+        "certvalidator",
+        "cryptography ; extra == 'develop'",
+        "cbor2 ; extra == 'develop'",
+        "ecdsa ; extra == 'develop'",
+        "attrs ; extra == 'develop'",
+        "certvalidator ; extra == 'develop'",
+        "pytest >=6.0.1 ; extra == 'develop'",
+        "mypy >=0.782 ; extra == 'develop'",
+        "coverage >=5.2.1 ; extra == 'develop'",
+        "flake8 >=3.8.3 ; extra == 'develop'",
+        "pep8-naming >=0.11.1 ; extra == 'develop'",
+        "Sphinx >=3.3.1 ; extra == 'develop'",
+        "sphinx-rtd-theme >=0.5.0 ; extra == 'develop'",
+        "sphinxemoji ; extra == 'develop'"
+      ],
+      "requires_python": ">=3.7",
+      "sha256": "52b524e9d314d6ec89462a7666afdb398a6e7beeede26104617d8246b8c79692",
+      "size": 50427,
+      "url": "https://files.pythonhosted.org/packages/b3/60/c43d3d844a674cd3fcdfaac829e2c2816a070055ec0792e326f8b9354a06/pycose-1.1.0-py3-none-any.whl",
+      "version": "1.1.0"
+    },
+    {
+      "filename": "pycparser-3.12-py3-none-any.whl",
+      "name": "pycparser",
+      "requires_dist": [],
+      "requires_python": ">=3.11",
+      "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+      "size": 62600,
+      "url": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+      "version": "3.12"
+    },
+    {
+      "filename": "pytest-8.3.5-py3-none-any.whl",
+      "name": "pytest",
+      "requires_dist": [
+        "colorama; sys_platform == \"win32\"",
+        "exceptiongroup>=1.0.0rc8; python_version < \"3.11\"",
+        "iniconfig",
+        "packaging",
+        "pluggy<2,>=1.5",
+        "tomli>=1; python_version < \"3.11\"",
+        "argcomplete; extra == \"dev\"",
+        "attrs>=19.2; extra == \"dev\"",
+        "hypothesis>=3.56; extra == \"dev\"",
+        "mock; extra == \"dev\"",
+        "pygments>=2.7.2; extra == \"dev\"",
+        "requests; extra == \"dev\"",
+        "setuptools; extra == \"dev\"",
+        "xmlschema; extra == \"dev\""
+      ],
+      "requires_python": ">=3.8",
+      "sha256": "c69214aa47deac29fad6c2a4f590b9c4a9fdb16a403176fe154b79c0b4d4d820",
+      "size": 343634,
+      "url": "https://files.pythonhosted.org/packages/30/3d/64ad57c803f1fa1e963a7946b6e0fea4a70df53c1a7fed304586539c2bac/pytest-8.3.5-py3-none-any.whl",
+      "version": "8.3.5"
+    }
+  ]
+}

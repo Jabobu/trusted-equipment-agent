@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "allowed_scopes": [
+    "state.read",
+    "job.begin",
+    "job.open",
+    "work.submit",
+    "work.abort",
+    "job.close"
+  ],
+  "allowed_prc_scope_mask": 3,
+  "min_escrow": 1,
+  "max_escrow": 1000000000,
+  "min_transitions": 1,
+  "max_transitions": 100,
+  "accepted_token_classes": [
+    "0x... contract class ID of each accepted escrow token (64 hex digits)"
+  ],
+  "deadline_margin_blocks": 42,
+  "setup_timeout_blocks": 47,
+  "idle_time_seconds": 900,
+  "min_challenge_window_blocks": 20,
+  "customer_grace_blocks": 4096
+}

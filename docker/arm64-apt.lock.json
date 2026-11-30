@@ -1,0 +1,136 @@
+{
+  "about": "Metadata only: the exact Ubuntu .deb files added on top of the pinned ROS base for the PRC coordinator image. docker/stage_prc_context.py fetches them (or reads pre-downloaded copies), checks each against a signed snapshot index and this lock, and stages them for the network-disabled build. No .deb is tracked in the repository.",
+  "base_image": {
+    "index_digest": "sha256:8eed0a4669bbf43ee331878a4c39bd8ebddea8e3312a58b4fae8edb14526b617",
+    "inherited_apt_sources": {
+      "ros2": "Configured in the base image by ros2-apt-source (packages.ros.org, Noble main); InRelease signer C1CF6E31E6BADE8868B172B4F42ED6FBAB17C654. Not used by this build: no step runs apt-get update.",
+      "ubuntu": "Configured in the base image (noble, noble-updates, noble-security, noble-backports). Not used by this build."
+    },
+    "platform": "linux/arm64/v8",
+    "platform_manifest_digest": "sha256:1db94fb5490d0a9c5485e27624c9cf26206c6ff4b26136291628ce8de14f7a6c",
+    "reference": "ros:jazzy-ros-base@sha256:8eed0a4669bbf43ee331878a4c39bd8ebddea8e3312a58b4fae8edb14526b617"
+  },
+  "inherited_base_packages": [
+    {
+      "architecture": "arm64",
+      "package": "build-essential",
+      "version": "12.10ubuntu1"
+    },
+    {
+      "architecture": "arm64",
+      "package": "git",
+      "version": "1:2.43.0-1ubuntu7.4"
+    },
+    {
+      "architecture": "arm64",
+      "package": "libssl-dev",
+      "version": "3.0.13-0ubuntu3.16"
+    },
+    {
+      "architecture": "all",
+      "package": "python3-iniconfig",
+      "version": "1.1.1-2"
+    },
+    {
+      "architecture": "all",
+      "package": "python3-packaging",
+      "version": "24.0-1"
+    },
+    {
+      "architecture": "all",
+      "package": "python3-setuptools",
+      "version": "68.1.2-2ubuntu1.2"
+    },
+    {
+      "architecture": "all",
+      "package": "python3-six",
+      "version": "1.16.0-4"
+    },
+    {
+      "architecture": "arm64",
+      "package": "ros-jazzy-rclpy",
+      "version": "7.1.12-1noble.20260911.111116"
+    },
+    {
+      "architecture": "arm64",
+      "package": "ros-jazzy-ros-base",
+      "version": "0.11.0-1noble.20261006.040749"
+    },
+    {
+      "architecture": "all",
+      "package": "ros2-apt-source",
+      "version": "1.2.0~noble"
+    }
+  ],
+  "inherited_base_packages_note": "Installed in the pinned base image (dpkg-query on ros:jazzy-ros-base@sha256:8eed0a46..., linux/arm64). The image check (verify_prc_image.py) requires these exact versions in the built image.",
+  "install": "apt-get install -y --no-install-recommends /tmp/stage/debs/*.deb (no apt-get update; apt resolves Depends/Pre-Depends against the base image's installed packages and these files only)",
+  "packages": [
+    {
+      "architecture": "all",
+      "deb_name": "python3-pip-whl_24.0+dfsg-1ubuntu1.3_all.deb",
+      "depends": "ca-certificates",
+      "filename": "pool/universe/p/python-pip/python3-pip-whl_24.0+dfsg-1ubuntu1.3_all.deb",
+      "package": "python3-pip-whl",
+      "pre_depends": "",
+      "sha256": "4b7c50db8f261b208c1d9cde8db148c1f682cc516957b986ada5088cfcee1359",
+      "size": 1706638,
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261106T100000Z/pool/universe/p/python-pip/python3-pip-whl_24.0%2bdfsg-1ubuntu1.3_all.deb",
+      "version": "24.0+dfsg-1ubuntu1.3"
+    },
+    {
+      "architecture": "all",
+      "deb_name": "python3-setuptools-whl_68.1.2-2ubuntu1.2_all.deb",
+      "depends": "",
+      "filename": "pool/universe/s/setuptools/python3-setuptools-whl_68.1.2-2ubuntu1.2_all.deb",
+      "package": "python3-setuptools-whl",
+      "pre_depends": "",
+      "sha256": "edfa94cc1f6a33af99cfaf6ebfe35dbcd9c4bdd8555b90c0d8e78479faf5c8f0",
+      "size": 716284,
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261106T100000Z/pool/universe/s/setuptools/python3-setuptools-whl_68.1.2-2ubuntu1.2_all.deb",
+      "version": "68.1.2-2ubuntu1.2"
+    },
+    {
+      "architecture": "arm64",
+      "deb_name": "python3-venv_3.12.3-0ubuntu2.1_arm64.deb",
+      "depends": "python3.12-venv (>= 3.12.3-0~), python3 (= 3.12.3-0ubuntu2.1)",
+      "filename": "pool/universe/p/python3-defaults/python3-venv_3.12.3-0ubuntu2.1_arm64.deb",
+      "package": "python3-venv",
+      "pre_depends": "",
+      "sha256": "bc65fb7e4dc802383e21852f00fe1d69745faa5a17b7fbb5dd3b97c0ba738965",
+      "size": 1032,
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261106T100000Z/pool/universe/p/python3-defaults/python3-venv_3.12.3-0ubuntu2.1_arm64.deb",
+      "version": "3.12.3-0ubuntu2.1"
+    },
+    {
+      "architecture": "arm64",
+      "deb_name": "python3.12-venv_3.12.3-1ubuntu0.17_arm64.deb",
+      "depends": "python3.12 (= 3.12.3-1ubuntu0.17), python3-pip-whl (>= 22.2), python3-setuptools-whl",
+      "filename": "pool/universe/p/python3.12/python3.12-venv_3.12.3-1ubuntu0.17_arm64.deb",
+      "package": "python3.12-venv",
+      "pre_depends": "",
+      "sha256": "269710a10fb900dbb175b99b0fbd7ef52895415aa3a2c17f6c95758425323c67",
+      "size": 5684,
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261106T100000Z/pool/universe/p/python3.12/python3.12-venv_3.12.3-1ubuntu0.17_arm64.deb",
+      "version": "3.12.3-1ubuntu0.17"
+    }
+  ],
+  "schema_version": "prc_arm64_apt_lock/v1",
+  "snapshot": {
+    "architecture": "arm64",
+    "components": [
+      "main",
+      "universe"
+    ],
+    "index_rule": "Each package below must appear, with the same Filename, Size and SHA256, in the arm64 Packages.xz of at least one listed suite/component whose size and SHA256 are listed in that suite's InRelease signed by signer_fingerprint.",
+    "keyring": "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
+    "signer_fingerprint": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+    "suites": [
+      "noble",
+      "noble-updates",
+      "noble-security",
+      "noble-backports"
+    ],
+    "url": "https://snapshot.ubuntu.com/ubuntu/20261106T100000Z/"
+  },
+  "target_platform": "linux/arm64/v8"
+}

@@ -1,0 +1,1736 @@
+{
+  "schema": "lease_acceptance_requirements_map/v1",
+  "about": "V1 requirements and evidence map: each security invariant and integration requirement, the source paths it binds, and the evidence that must exist for it. `evidence_map.py` reads this table and the run indexes; `scenarios/original_suites.py` runs the suites. Kinds: source_review, host_test, native_proof, local_chain, real_device.",
+  "sources": {
+    "baseline_invariants": "docs/ARCHITECTURE.md and docs/specs/PROVIDER_RUNTIME.md",
+    "prc_requirements": "docs/ARCHITECTURE.md and docs/TESTING.md",
+    "original_suites": "docs/TESTING.md and docs/specs/SUITE_ENVIRONMENTS.md"
+  },
+  "suites": [
+    {
+      "id": "public",
+      "needs": "host",
+      "kinds": [
+        "host_test"
+      ],
+      "title": "Portable protocol and source checks (including the device-registration VK derivation, compiled ABI and registration preflight against the generated inputs and the pinned bb) and PRC host tests",
+      "commands": [
+        [
+          "scripts/validate_public.sh"
+        ]
+      ],
+      "env": [
+        "PRC_SCENE_DIR",
+        "PRC_TEST_MANIFEST"
+      ],
+      "ref": "docs/TESTING.md"
+    },
+    {
+      "id": "scene",
+      "needs": "host",
+      "kinds": [
+        "host_test"
+      ],
+      "title": "Published scene host suite (v2/v3 binding, archive, replay)",
+      "commands": [
+        [
+          "scripts/validate_scene.sh"
+        ]
+      ],
+      "launcher": "scene",
+      "env": [
+        "PRC_SCENE_DIR",
+        "PRC_TEST_MANIFEST"
+      ],
+      "ref": "docs/TESTING.md"
+    },
+    {
+      "id": "prc_manifest",
+      "needs": "host",
+      "kinds": [
+        "host_test"
+      ],
+      "title": "Integration source/build/configuration hashes against the dependency manifest",
+      "commands": [
+        [
+          "{PYTHON}",
+          "scripts/check_prc_manifest.py"
+        ]
+      ],
+      "env": [],
+      "ref": "docs/TESTING.md"
+    },
+    {
+      "id": "accountability",
+      "needs": "host",
+      "kinds": [
+        "host_test"
+      ],
+      "title": "Coordinator/client accountability: auth session and TLS/challenge/scope gates, channel initialization, opening and the OPEN gate, attestation, key and provider-end helper parsing, pending abort, client transport and protocol, the customer live session's receipt, channel and key binding, the negative TLS/authentication probes",
+      "commands": [
+        [
+          "{PYTHON}",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "runtime/cell/coordinator/test_auth_session.py",
+          "runtime/cell/coordinator/test_channel_initialization.py",
+          "runtime/cell/coordinator/test_session.py",
+          "runtime/cell/coordinator/test_tee_helper.py",
+          "protocol/opening/test_open_flow.py",
+          "protocol/opening/test_coordinator_auth.py",
+          "protocol/abort/test_pending_abort.py",
+          "runtime/client/test_coordinator_client_transport.py",
+          "runtime/client/test_protocol.py",
+          "runtime/client/test_integration.py",
+          "runtime/client/customer/test_live_session.py",
+          "runtime/client/test_coordinator_auth_checkpoint.py",
+          "runtime/client/test_coordinator_precontext_probe.py"
+        ]
+      ],
+      "env": [],
+      "ref": "docs/TESTING.md"
+    },
+    {
+      "id": "prc_lease_checks",
+      "needs": "host",
+      "kinds": [
+        "host_test"
+      ],
+      "title": "PRC lease binding, coordinator executor, client fault capture/verifier and TA lab-tool tests (one process each: the trusted scene import guard allows one scene import per interpreter)",
+      "commands": [
+        [
+          "{PYTHON}",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "protocol/prc"
+        ],
+        [
+          "{PYTHON}",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "runtime/cell/coordinator/test_prc_lease.py"
+        ],
+        [
+          "{PYTHON}",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "runtime/client/test_prc_fault_capture.py"
+        ],
+        [
+          "{PYTHON}",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "runtime/client/test_prc_fault_real_verifier.py"
+        ],
+        [
+          "{PYTHON}",
+          "-m",
+          "unittest",
+          "runtime.cell.tee.ta.prc.tests.test_loss_relay"
+        ],
+        [
+          "{PYTHON}",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "runtime/cell/tee/ta/prc/tests/test_lab_command_handoff.py"
+        ],
+        [
+          "{PYTHON}",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "runtime/cell/tee/ta/prc/tests/test_lab_withhold_response.py"
+        ]
+      ],
+      "env": [
+        "PRC_SCENE_DIR",
+        "PRC_TEST_MANIFEST"
+      ],
+      "ref": "runtime/cell/tee/ta/prc/tests/LOSS_RELAY.md"
+    },
+    {
+      "id": "ta_host",
+      "needs": "host",
+      "kinds": [
+        "host_test"
+      ],
+      "title": "Lease Execution TA C host tests: bounded CBOR, fail-closed storage/keys, policy-state rejection, policy-bound build checks",
+      "commands": [
+        [
+          "runtime/cell/tee/ta/prc/tests/run_host_tests.sh"
+        ]
+      ],
+      "env": [
+        "TA_DEV_KIT_DIR"
+      ],
+      "ref": "docs/TESTING.md"
+    },
+    {
+      "id": "ta_lease",
+      "needs": "host",
+      "kinds": [
+        "host_test"
+      ],
+      "title": "Lease Execution TA intent check (prc_lease_auth.c, real P-256 against the Python signer) and lease dispatch against the GP emulator",
+      "commands": [
+        [
+          "{PYTHON}",
+          "runtime/cell/tee/ta/prc/tests/test_lease_auth.py"
+        ],
+        [
+          "env",
+          "PRC_TEST_PYTHON={PYTHON}",
+          "runtime/cell/tee/ta/prc/tests/run_lease_dispatch.sh"
+        ]
+      ],
+      "env": [
+        "TA_DEV_KIT_DIR",
+        "PRC_SCENE_DIR",
+        "OPENSSL_INCLUDE_DIR"
+      ],
+      "ref": "runtime/cell/tee/ta/prc/tests/test_lease_auth.py; runtime/cell/tee/ta/prc/tests/run_lease_dispatch.sh"
+    },
+    {
+      "id": "aztec_source",
+      "needs": "host",
+      "kinds": [
+        "host_test"
+      ],
+      "title": "Aztec source and native witness tests (contracts, circuits, actors, preflights, settlement parity)",
+      "cwd": "aztec",
+      "commands": [
+        [
+          "bash",
+          "scripts/test_native.sh",
+          "source"
+        ]
+      ],
+      "env": [],
+      "ref": "aztec/tests/README.md"
+    },
+    {
+      "id": "aztec_native_proofs",
+      "needs": "host",
+      "kinds": [
+        "native_proof"
+      ],
+      "title": "Native UltraHonk verification of the retained proofs, altered proof/public-input rejection, WASM refusal",
+      "cwd": "aztec",
+      "commands": [
+        [
+          "bash",
+          "scripts/run_tsx_aztec_runtime.sh",
+          "tests/native_standalone_smoke.ts"
+        ]
+      ],
+      "env": [],
+      "ref": "docs/TESTING.md"
+    },
+    {
+      "id": "aztec_chain",
+      "needs": "chain",
+      "kinds": [
+        "local_chain",
+        "native_proof"
+      ],
+      "timeout_s": 21600,
+      "title": "Aztec chain suite: sandbox lifecycle, registry and privacy effects, accept_and_open, terminal release (pre- and post-finalization), native PXE",
+      "cwd": "aztec",
+      "commands": [
+        [
+          "bash",
+          "scripts/test_native.sh",
+          "chain"
+        ]
+      ],
+      "env": [
+        "AZTEC_NODE_URL",
+        "AZTEC_CHAIN_GENERATION_ID",
+        "NATIVE_NOIR_EXECUTE",
+        "NATIVE_PXE_THREADS"
+      ],
+      "not_site": {
+        "AZTEC_NODE_URL": "chain.node_url"
+      },
+      "ref": "aztec/tests/README.md, docs/TESTING.md"
+    },
+    {
+      "id": "ros_expiry",
+      "needs": "controller",
+      "kinds": [
+        "host_test"
+      ],
+      "title": "Signed-ROS expiry probe on the scene's synthetic rig (isolated domain 94, disposable key, no TA)",
+      "launcher": "controller",
+      "commands": [
+        [
+          "-m",
+          "runtime.cell.tee.ta.prc.tests.ros_expiry_probe",
+          "--scene",
+          "{PRC_SCENE_DIR}",
+          "--evidence",
+          "{STEP_DIR}/ros-expiry"
+        ]
+      ],
+      "env": [
+        "PRC_SCENE_DIR"
+      ],
+      "fixed_env": {
+        "ROS_DOMAIN_ID": "94",
+        "RMW_IMPLEMENTATION": "rmw_fastrtps_cpp",
+        "FASTDDS_BUILTIN_TRANSPORTS": "UDPv4"
+      },
+      "ref": "runtime/cell/tee/ta/prc/tests/ROS_EXPIRY.md"
+    }
+  ],
+  "requirements": [
+    {
+      "id": "INV-ADMISSION",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Admission: purpose/challenge/chain/Registry bindings, authority/profile/VK checks, canonical encodings, duplicate-registration protection",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/circuit/device_reg",
+        "aztec/registry_contract/src",
+        "protocol/opening/atomic_protocol.py"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_source"
+        },
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "suite": "public"
+        }
+      ]
+    },
+    {
+      "id": "INV-PRIVACY",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Privacy: private cell salt, raw device ID never disclosed, role-owned routing notes (addresses, token, escrow, transition limit) not public; mined-effect inspection",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/contract/src",
+        "aztec/registry_contract/src"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_chain"
+        }
+      ],
+      "limitation": "No mined-effect privacy inspection of the real-device lease transactions. Harness outputs, both repositories and the Jetson harness tree are checked for known values by privacy_data_map (PRC-A-DATA-MAP)."
+    },
+    {
+      "id": "INV-OPEN-AUTH",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Opening: customer-authorized terms and keys, deployed-instance verification, settlement-key import",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "protocol/opening",
+        "aztec/apps/client/distributed_client_authorize_open.ts",
+        "aztec/apps/cell/coordinator_channel_initialization.ts",
+        "runtime/cell/coordinator/server.py"
+      ],
+      "evidence": [
+        {
+          "suite": "accountability"
+        },
+        {
+          "suite": "aztec_source"
+        },
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "zero_work_close_release",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "authorize_opening",
+            "start_customer_session",
+            "wait_open_accepted_notice",
+            "confirm_open"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-ESCROW-DEADLINE",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Funding: actual escrow transfer, amount and limits, acceptance deadline",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/contract/src",
+        "aztec/apps/client/distributed_client_init_deposit.ts",
+        "aztec/apps/client/distributed_client_unopened_recovery.ts"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "unopened_cancel",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "fund_channel",
+            "cancel_window",
+            "cancel"
+          ]
+        },
+        {
+          "scenario": "unopened_deadline_refund",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "advance_past_deadline",
+            "refund_window",
+            "refund"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-ATOMIC-OPEN",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Atomic occupancy plus channel opening, Receipt0 anchor, one OCCUPIED execution lease per cell/epoch",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/circuit/accept_and_open",
+        "aztec/contract/src",
+        "aztec/registry_contract/src",
+        "aztec/apps/cell/distributed_cell_accept_open.ts",
+        "aztec/apps/neutral/coordinator_open_status_provider.ts"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_source"
+        },
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "zero_work_close_release",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "probe_cell_availability",
+            "wait_open_accepted_notice",
+            "confirm_open"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-CLIENT-SESSION",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Client connection: TLS 1.3, opening-bound server certificate, one-use customer challenge, scopes, counters, expiry before the TA; metadata-minimal unauthenticated replies",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "protocol/opening/coordinator_auth.py",
+        "runtime/cell/coordinator/server.py",
+        "runtime/client/coordinator_client.py"
+      ],
+      "evidence": [
+        {
+          "suite": "accountability"
+        },
+        {
+          "scenario": "zero_work_close_release",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "start_customer_session",
+            "finish_customer_session"
+          ]
+        }
+      ],
+      "limitation": "Real-device runs exercise only the accepting path; negative TLS/challenge/scope cases are host tests. Reconnect is not resume."
+    },
+    {
+      "id": "INV-EXECUTION",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Execution: customer authorization, admitted operation/configuration, command/report binding, sequence and replay checks, one pending operation, bounded inputs, fail-closed",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "limitation": "On the real TA only the customer-intent refusals run (old intent: job/origin; forged key: signature). Tampered, oversized, wrong-key and duplicate controller reports are refused by the same TA code under the emulator only (host emulator tests).",
+      "sources": [
+        "runtime/cell/tee/ta/prc",
+        "runtime/cell/coordinator/prc_lease.py",
+        "runtime/prc"
+      ],
+      "evidence": [
+        {
+          "suite": "ta_host"
+        },
+        {
+          "suite": "ta_lease"
+        },
+        {
+          "suite": "public"
+        },
+        {
+          "suite": "prc_lease_checks"
+        },
+        {
+          "scenario": "forged_intent_refused",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "forged_intent_refused"
+          ]
+        },
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-UNCERTAINTY",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Persistent uncertainty: an unknown outcome stays pending, no automatic redispatch, pending blocks new motion",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/tee/ta/prc",
+        "runtime/cell/coordinator/prc_lease.py",
+        "runtime/client/customer/live_session.py"
+      ],
+      "evidence": [
+        {
+          "suite": "prc_lease_checks"
+        },
+        {
+          "scenario": "response_loss_pending",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations",
+            "record_pending"
+          ]
+        },
+        {
+          "scenario": "response_loss_reconnect",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations",
+            "record_pending"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-RECEIPT-CHAIN",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Receipts: mutually signed receipt chain, accepted-work-only earnings, origin/key binding; missing customer acceptance never earns",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/circuit/base_cosig_receipt_only",
+        "protocol/receipts",
+        "runtime/cell/tee/ta/prc",
+        "runtime/client/prc_work.py"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_source"
+        },
+        {
+          "suite": "prc_lease_checks"
+        },
+        {
+          "scenario": "normal_paid_lifecycle",
+          "kinds": [
+            "real_device",
+            "local_chain",
+            "native_proof"
+          ],
+          "steps": [
+            "run_operations",
+            "settlement_proof",
+            "finalize_channel"
+          ]
+        },
+        {
+          "scenario": "coordinator_restart_after_accepted_work",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "first_operations",
+            "restart_coordinator",
+            "run_operations",
+            "check_payout"
+          ]
+        },
+        {
+          "scenario": "abandoned_with_operation_pending",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "pending_operation",
+            "wait_provider_close",
+            "check_payout"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-PAYOUT",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Payout floor(escrow*min(seq,max)/max), remainder refunded; close/dispute enforce the agreed maximum; no duplicate payment",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/contract/src",
+        "aztec/apps/neutral"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_source"
+        },
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "normal_paid_lifecycle",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "check_payout"
+          ]
+        },
+        {
+          "scenario": "abandoned_after_begin",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "cancel",
+            "wait_unopened_retirement",
+            "next_wait_lease_admitted"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-SETTLEMENT-ACTORS",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Both parties' supported settlement paths, one-use settlement tickets per actor",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/apps/neutral",
+        "aztec/apps/client",
+        "aztec/apps/cell"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_source"
+        },
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "dispute_release_next_lease",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "close_channel",
+            "dispute_higher",
+            "finalize_channel"
+          ]
+        },
+        {
+          "scenario": "provider_close_release",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "wait_provider_settlement",
+            "check_payout"
+          ]
+        }
+      ],
+      "limitation": "Earlier host runs mined client-led settlement; cell-led settlement on the real device is checked by the dispute and provider-close scenarios."
+    },
+    {
+      "id": "INV-DISPUTE",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Disputes need a strictly higher co-signed sequence within the challenge window; a zero-work close can be disputed",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/contract/src",
+        "aztec/apps/cell/distributed_cell_dispute.ts"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "dispute_release_next_lease",
+          "kinds": [
+            "real_device",
+            "local_chain",
+            "native_proof"
+          ],
+          "steps": [
+            "dispute_equal",
+            "dispute_higher"
+          ]
+        }
+      ],
+      "limitation": "Dispute of a zero-work close is covered by the chain suite only."
+    },
+    {
+      "id": "INV-ZERO-WORK",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Zero-work non-earning close and finalize",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/apps/client/distributed_client_zero_work_close.ts",
+        "aztec/apps/client/distributed_client_zero_work_finalize.ts",
+        "aztec/contract/src"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "zero_work_close_release",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "close_channel",
+            "finalize_channel",
+            "check_payout"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-PENDING-ABORT",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Pending-abort non-earning path: customer-signed abort authorization and signed acknowledgement",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/tee/ta/prc",
+        "runtime/client/coordinator_client.py",
+        "protocol/abort/pending_abort.py"
+      ],
+      "evidence": [
+        {
+          "suite": "accountability"
+        },
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "pending_abort"
+          ]
+        },
+        {
+          "scenario": "incomplete_evidence_abort",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "pending_abort"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-UNOPENED",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Unopened cancellation before the deadline and refund after it",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/apps/client/distributed_client_unopened_recovery.ts",
+        "aztec/contract/src"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "unopened_cancel",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ]
+        },
+        {
+          "scenario": "unopened_deadline_refund",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-RELEASE",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Terminal release: terminal receipt key/origin/predecessor, ticket provenance, exact occupancy/epoch/nullifier; TA idle is not Registry AVAILABLE",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/circuit/terminal_release",
+        "aztec/registry_contract/src",
+        "aztec/apps/cell/distributed_cell_terminal_release.ts",
+        "aztec/scripts/lib/onchain_preflight.ts"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "suite": "aztec_source"
+        },
+        {
+          "scenario": "zero_work_close_release",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "wait_release_recorded",
+            "probe_after_release"
+          ]
+        },
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "wait_release_recorded",
+            "probe_after_release"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-RELEASE-INDEPENDENT",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Release is independent of payment status: direct release before finalization; an old channel stays settleable after the cell is reused",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/contract/src",
+        "aztec/apps/cell/distributed_cell_terminal_release.ts",
+        "aztec/scripts/lib/onchain_preflight.ts"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "dispute_release_next_lease",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "wait_release_recorded",
+            "finalize_channel",
+            "check_old_settlement"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-FAILURE-HONESTY",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Failure honesty: authentic partial is not complete/conformant, DEVIATED and UNKNOWN stay distinct, simulator object observations stay separate from signed motion evidence",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/prc/verification.py",
+        "runtime/client/prc_fault_capture.py",
+        "runtime/client/prc_work.py"
+      ],
+      "evidence": [
+        {
+          "suite": "public"
+        },
+        {
+          "suite": "scene"
+        },
+        {
+          "suite": "prc_lease_checks"
+        },
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations"
+          ]
+        },
+        {
+          "scenario": "incomplete_evidence_abort",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-STORAGE-LIMITS",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Storage, rollback and reconnect limits stay stated, not claimed away",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [],
+      "evidence": [
+        {
+          "review": "docs/ARCHITECTURE.md"
+        },
+        {
+          "review": "docs/INSTALL.md"
+        },
+        {
+          "review": "docs/specs/PROVIDER_RUNTIME.md"
+        }
+      ],
+      "limitation": "Source review only; no test can establish rollback or deletion resistance."
+    },
+    {
+      "id": "INV-REPRODUCIBILITY",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Reproducibility: role ownership of secrets, version/artifact/instance preflights, legacy guards carried over, retained failures, exact provenance",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/scripts/run_native_actor.sh",
+        "integration/prc/dependencies.json"
+      ],
+      "evidence": [
+        {
+          "suite": "prc_manifest"
+        },
+        {
+          "suite": "public"
+        },
+        {
+          "scenario": "unopened_cancel",
+          "kinds": [
+            "real_device"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "INV-LOST-LIVE-STATE",
+      "group": "baseline",
+      "stage": "A",
+      "title": "Legacy lost-live-state settlement (Jetson reboot loses the TA job; the retained prefix settles)",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [],
+      "evidence": [
+        {
+          "scenario": "normal_paid_lifecycle",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "close_channel",
+            "finalize_channel"
+          ]
+        },
+        {
+          "scenario": "dispute_release_next_lease",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "close_channel",
+            "finalize_channel"
+          ]
+        }
+      ],
+      "limitation": "The integrated TA keeps its lease state in OP-TEE secure storage across reboots and deleting protected storage is out of bounds. What this covers is that the customer settles from its own co-signed receipts without the cell: the customer-only close and finalize of the paid scenarios. Not exercised: the cell staying OCCUPIED after a real loss."
+    },
+    {
+      "id": "PRC-A-AUTHORITY",
+      "group": "prc",
+      "stage": "A",
+      "title": "One measured Lease Execution TA owns PRC enforcement and receipt issuance; certified identity and attestation UUID/measurement consistent across PTA, Noir, TypeScript and Python",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/tee/ta",
+        "aztec/circuit/receipt_lib/src"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_source"
+        },
+        {
+          "scenario": "unopened_cancel",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "wait_opening_package"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-A-SCENE-BINDING",
+      "group": "prc",
+      "stage": "A",
+      "title": "Published scene def2dfc pinned; the lease profile uses v3 bindings with runtime identity and accepts no other binding version",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "integration/prc/dependencies.json",
+        "runtime/prc/lease_policy.py"
+      ],
+      "evidence": [
+        {
+          "suite": "scene"
+        },
+        {
+          "suite": "prc_manifest"
+        },
+        {
+          "suite": "public"
+        }
+      ]
+    },
+    {
+      "id": "PRC-A-DATA-MAP",
+      "group": "prc",
+      "stage": "A",
+      "title": "Public/private data map for each new field, proof output, log and manifest",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [],
+      "evidence": [
+        {
+          "scenario": "privacy_data_map",
+          "kinds": [
+            "host_test",
+            "real_device"
+          ],
+          "steps": [
+            "privacy_repository",
+            "privacy_run_records",
+            "privacy_jetson"
+          ]
+        }
+      ],
+      "limitation": "Known values only (docs/specs/PRIVACY_CHECK.md lists what is not collected and what is not scanned); mined chain effects are not inspected."
+    },
+    {
+      "id": "PRC-B-NATIVE",
+      "group": "prc",
+      "stage": "B",
+      "title": "Native proving at every entry point with pinned binaries; WASM requests and fallback refused",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/native-toolchain.json",
+        "aztec/scripts/run_native_actor.sh",
+        "aztec/scripts/lib"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_native_proofs"
+        },
+        {
+          "suite": "aztec_source"
+        }
+      ]
+    },
+    {
+      "id": "PRC-B-REJECT-INVALID",
+      "group": "prc",
+      "stage": "B",
+      "title": "Changed or invalid proofs and unauthorized VKs reject at the intended verifier; the node rejects a changed Chonk proof",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/circuit",
+        "aztec/data/vk_whitelist.json"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_native_proofs"
+        },
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "suite": "public"
+        }
+      ]
+    },
+    {
+      "id": "PRC-C-BINDING",
+      "group": "prc",
+      "stage": "C",
+      "title": "Lease binding: (lease, Receipt0, receipt sequence, operation) bound to (controller boot, controller sequence, execution ID, command/report digests); separate counters",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "protocol/prc",
+        "runtime/cell/tee/ta/prc",
+        "runtime/cell/coordinator/prc_lease.py"
+      ],
+      "evidence": [
+        {
+          "suite": "ta_lease"
+        },
+        {
+          "suite": "prc_lease_checks"
+        },
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations"
+          ]
+        },
+        {
+          "scenario": "normal_paid_lifecycle",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-C-REJECT-WRONG",
+      "group": "prc",
+      "stage": "C",
+      "title": "Wrong identity, customer, lease, origin, policy, sequence and replay fail at their enforcing boundary; no host signer substitutes for the TA",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "limitation": "On the real TA only the customer-intent refusals run (old intent: job/origin; forged key: signature). Tampered, oversized, wrong-key and duplicate controller reports are refused by the same TA code under the emulator only (host emulator tests).",
+      "sources": [
+        "runtime/cell/tee/ta/prc",
+        "protocol/prc"
+      ],
+      "evidence": [
+        {
+          "suite": "ta_host"
+        },
+        {
+          "suite": "ta_lease"
+        },
+        {
+          "suite": "prc_lease_checks"
+        },
+        {
+          "scenario": "forged_intent_refused",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "forged_intent_refused"
+          ]
+        },
+        {
+          "scenario": "dispute_release_next_lease",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "reject_old_evidence"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-C-SCOPE",
+      "group": "prc",
+      "stage": "C",
+      "title": "Paired scope test: same machine profile, A+B lease signs B; A-only lease executes A then refuses valid customer-signed B before the TA signs",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/tee/ta/prc",
+        "protocol/prc"
+      ],
+      "evidence": [
+        {
+          "suite": "ta_lease"
+        },
+        {
+          "suite": "prc_lease_checks"
+        },
+        {
+          "scenario": "scope_enforcement",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "run_operations",
+            "a_only_run_operations",
+            "a_only_out_of_scope_refused"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-C-OPEN-GATE",
+      "group": "prc",
+      "stage": "C",
+      "title": "Coordinator OPEN gate before PRC dispatch; Receipt0 anchor matched by the ordinary open-status provider",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/coordinator/server.py",
+        "aztec/apps/neutral/coordinator_open_status_provider.ts"
+      ],
+      "evidence": [
+        {
+          "suite": "accountability"
+        },
+        {
+          "scenario": "zero_work_close_release",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "confirm_open"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-D-RECEIPT-TEST",
+      "group": "prc",
+      "stage": "D",
+      "title": "Receipt settlement invariant: withheld signature blocks B; a repeated confirmation advances the sequence once; settlement credits only A",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/tee/ta/prc",
+        "aztec/circuit/base_cosig_receipt_only",
+        "aztec/contract/src"
+      ],
+      "evidence": [
+        {
+          "suite": "prc_lease_checks"
+        }
+      ],
+      "limitation": "Emulated GP TA; the real-device scenarios accept A and B without withholding a signature."
+    },
+    {
+      "id": "PRC-D-NO-EARNING",
+      "group": "prc",
+      "stage": "D",
+      "title": "Rejected or incomplete evidence cannot create an earning transition; deviation, incomplete evidence and unsigned objects stay distinct",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/client/prc_work.py",
+        "runtime/client/prc_fault_capture.py",
+        "runtime/cell/tee/ta/prc"
+      ],
+      "evidence": [
+        {
+          "suite": "prc_lease_checks"
+        },
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "run_operations",
+            "pending_abort",
+            "finalize_channel"
+          ]
+        },
+        {
+          "scenario": "incomplete_evidence_abort",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "run_operations",
+            "pending_abort",
+            "finalize_channel"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-D-ABORT-PREDECESSOR",
+      "group": "prc",
+      "stage": "D",
+      "title": "Abort terminal receipt references the last mutually confirmed receipt, skips the abandoned one, adds no earning unit",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/tee/ta/prc",
+        "runtime/client/coordinator_client.py"
+      ],
+      "evidence": [
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "pending_abort"
+          ]
+        },
+        {
+          "scenario": "incomplete_evidence_abort",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "pending_abort"
+          ]
+        }
+      ],
+      "limitation": "On the real device the abort follows Receipt0 only; the accepted-prefix case (A accepted, B abandoned) is emulated."
+    },
+    {
+      "id": "PRC-D-ORIGINAL-BYTES",
+      "group": "prc",
+      "stage": "D",
+      "title": "Original signed PRC command/report bytes retained unchanged; SPKI key IDs bridged to raw-coordinate receipt keys without re-normalizing signatures",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/prc",
+        "protocol/prc"
+      ],
+      "evidence": [
+        {
+          "suite": "public"
+        },
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-ROS-CABLE",
+      "group": "prc",
+      "stage": "E",
+      "title": "Real Jetson and published PRC SIM over the direct Ethernet cable with ROS 2: commands verified at the controller, reports in the TA, original bytes retained",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/coordinator/prc_lease.py",
+        "runtime/cell/tee/ta/prc",
+        "integration/prc/fastdds.jetson.xml"
+      ],
+      "evidence": [
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations"
+          ]
+        },
+        {
+          "scenario": "normal_paid_lifecycle",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "run_operations"
+          ]
+        },
+        {
+          "suite": "ros_expiry"
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-NORMAL",
+      "group": "prc",
+      "stage": "E",
+      "title": "Normal paid lifecycle: two accepted operations, earning close/finalize, payout, release",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/apps",
+        "runtime/client",
+        "runtime/cell/tee/ta/prc"
+      ],
+      "evidence": [
+        {
+          "scenario": "normal_paid_lifecycle",
+          "kinds": [
+            "real_device",
+            "local_chain",
+            "native_proof"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-CANCEL",
+      "group": "prc",
+      "stage": "E",
+      "title": "Unopened cancel",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/apps/client/distributed_client_unopened_recovery.ts"
+      ],
+      "evidence": [
+        {
+          "scenario": "unopened_cancel",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-REFUND",
+      "group": "prc",
+      "stage": "E",
+      "title": "Unopened deadline refund",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/apps/client/distributed_client_unopened_recovery.ts"
+      ],
+      "evidence": [
+        {
+          "scenario": "unopened_deadline_refund",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-ZERO-WORK",
+      "group": "prc",
+      "stage": "E",
+      "title": "Zero-work close, finalize and terminal release",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/apps",
+        "runtime/cell/coordinator"
+      ],
+      "evidence": [
+        {
+          "scenario": "zero_work_close_release",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-DEVIATED",
+      "group": "prc",
+      "stage": "E",
+      "title": "Rejected evidence: deviated motion with same-session non-earning abort",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/client",
+        "runtime/cell/tee/ta/prc"
+      ],
+      "evidence": [
+        {
+          "scenario": "deviated_evidence_abort",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-INCOMPLETE",
+      "group": "prc",
+      "stage": "E",
+      "title": "Rejected evidence: incomplete capture with same-session non-earning abort",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/client",
+        "runtime/cell/tee/ta/prc"
+      ],
+      "evidence": [
+        {
+          "scenario": "incomplete_evidence_abort",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-RESPONSE-LOSS",
+      "group": "prc",
+      "stage": "E",
+      "title": "Response loss: withheld controller response, pending with no resend, documented non-earning recovery",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/tee/ta/prc",
+        "runtime/client/customer/live_session.py"
+      ],
+      "evidence": [
+        {
+          "scenario": "response_loss_pending",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ]
+        },
+        {
+          "scenario": "response_loss_reconnect",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-DISPUTE",
+      "group": "prc",
+      "stage": "E",
+      "title": "Close at sequence 1, equal-sequence dispute rejected, higher dispute accepted",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/apps/cell/distributed_cell_dispute.ts",
+        "aztec/contract/src"
+      ],
+      "evidence": [
+        {
+          "scenario": "dispute_release_next_lease",
+          "kinds": [
+            "real_device",
+            "local_chain",
+            "native_proof"
+          ],
+          "steps": [
+            "close_channel",
+            "dispute_equal",
+            "dispute_higher"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-PREFINAL-RELEASE",
+      "group": "prc",
+      "stage": "E",
+      "title": "Terminal release before finalization",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/apps/cell/distributed_cell_terminal_release.ts",
+        "aztec/scripts/lib/onchain_preflight.ts"
+      ],
+      "evidence": [
+        {
+          "suite": "aztec_chain"
+        },
+        {
+          "scenario": "dispute_release_next_lease",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "wait_release_recorded"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-NEXT-LEASE",
+      "group": "prc",
+      "stage": "E",
+      "title": "A subsequent lease opens only after valid release and cannot reuse the previous lease's evidence",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/tee/ta/prc/prc_lease_auth.c",
+        "runtime/cell/coordinator/prc_lease.py"
+      ],
+      "evidence": [
+        {
+          "scenario": "dispute_release_next_lease",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "next_confirm_open",
+            "reject_old_evidence"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-OLD-SETTLES",
+      "group": "prc",
+      "stage": "E",
+      "title": "The old payment settles after the new lease opens",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/contract/src"
+      ],
+      "evidence": [
+        {
+          "scenario": "dispute_release_next_lease",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "finalize_channel",
+            "check_old_settlement"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PRC-E-EPOCHS",
+      "group": "prc",
+      "stage": "E",
+      "title": "Registry availability epochs: AVAILABLE at the successor epoch after each release; unopened leases leave the epoch unchanged",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "aztec/registry_contract/src"
+      ],
+      "evidence": [
+        {
+          "scenario": "zero_work_close_release",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "probe_after_release"
+          ]
+        },
+        {
+          "scenario": "unopened_cancel",
+          "kinds": [
+            "real_device",
+            "local_chain"
+          ],
+          "steps": [
+            "probe_cell_availability"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V1-DEPLOYMENT-ACCEPTANCE",
+      "group": "prc",
+      "stage": "V1",
+      "title": "Installed release locks and provider readiness",
+      "ref": "docs/ARCHITECTURE.md; docs/TESTING.md",
+      "sources": [
+        "runtime/cell/provider",
+        "runtime/cell/coordinator",
+        "runtime/cell/tee/host",
+        "aztec/scripts/run_native_actor.sh"
+      ],
+      "evidence": [
+        {
+          "scenario": "deployment_acceptance",
+          "kinds": [
+            "real_device"
+          ],
+          "steps": [
+            "ta_lock",
+            "wallet_lock",
+            "provider_readiness"
+          ]
+        }
+      ]
+    }
+  ],
+  "authority": {
+    "invariants": "docs/ARCHITECTURE.md",
+    "testing": "docs/TESTING.md",
+    "specifications": "docs/specs/PROVIDER_RUNTIME.md"
+  }
+}

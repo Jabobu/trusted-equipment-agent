@@ -1,0 +1,7 @@
+[package]
+name = "terminal_release"
+type = "bin"
+authors = [""]
+
+[dependencies]
+receipt_lib = { path = "../receipt_lib" }

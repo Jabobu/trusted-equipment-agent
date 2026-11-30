@@ -1,0 +1,26 @@
+{
+  "direct_packages": [
+    "@aztec-labs/accounts",
+    "@aztec-labs/aztec.js",
+    "@aztec-foundation/bb.js",
+    "@aztec-labs/ethereum",
+    "@aztec-labs/kv-store",
+    "@aztec-labs/noir-contracts.js",
+    "@aztec-foundation/noir-noir_js",
+    "@aztec-labs/pxe",
+    "@aztec-labs/wallets",
+    "@aztec-labs/simulator",
+    "@aztec-foundation/noir-acvm_js",
+    "@aztec-foundation/noir-types",
+    "@aztec-labs/bb-prover",
+    "@aztec-labs/foundation",
+    "@aztec-labs/protocol-contracts",
+    "@aztec-labs/standard-contracts",
+    "@aztec-labs/stdlib"
+  ],
+  "lock_sha256": "bcc718d6a1414c1a10d63d4f0ecfa05cbc99ecd072e1c84e1cc577b44bfcd589",
+  "node_version": "v24.15.0",
+  "package_count": 708,
+  "package_identity_sha256": "60b276db2f39787f726822f5809c17c38e24690acf6a07079dd633ee5fb30f8b",
+  "package_json_sha256": "a6333eac7638be146e20d06d3ffaa26cabc0bce1d6f78c1513a63ffeefc2cef6"
+}

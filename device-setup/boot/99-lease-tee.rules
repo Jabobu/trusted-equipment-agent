@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Grant the cell service user read/write access to the OP-TEE client device at
+# boot while keeping the root-only 0600 base mode. Replace UID 1000 with the
+# numeric UID of the cell service account on this board.
+KERNEL=="tee0", SUBSYSTEM=="tee", RUN+="/usr/bin/setfacl --modify u:1000:rw /dev/tee0"

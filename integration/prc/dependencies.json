@@ -1,0 +1,156 @@
+{
+  "binding_contract": {
+    "lease_bound_ready": true,
+    "published_supported_versions": [
+      2,
+      3
+    ],
+    "runtime_metadata_trust": "Host provenance bound into signed context; not hardware attestation",
+    "selected_version": 3,
+    "selection": "The installed lease profile (runtime/prc/lease_policy.py) uses the published v3 segment_binding with runtime_metadata_sha256 and the published opaque authorization_context_digest. The Lease Execution TA, the coordinator and the customer check the same v3 binding; no other binding version is accepted."
+  },
+  "controller_dependency": {
+    "commit": "def2dfcffed402d544969be35442a4e795e08523",
+    "compatibility": {
+      "approval": "approved",
+      "assessment_id": "PRC-B601-ASSESSMENT-2",
+      "enforcement_id": "PRC-B601-ENFORCEMENT-2"
+    },
+    "git_tree": "19536bc626df55176aeb98f13d49ce420658424c",
+    "repository": "https://github.com/Jabobu/protected-robot-controller-sim",
+    "sha256": {
+      "artifacts/model_manifest.json": "a60229daf5abb39f147046d736b103752c592f7f29792405bbd5fe8b29605193",
+      "assets/b601_rs.usda": "950a197a4a3c5caf1f7d974a82d174c6ff33f5a79c8503069d5a4ed882094e43",
+      "docker/ROS2.Dockerfile": "4a37c93d3d48163fdabc1175c16b7f923a658e85a9788e28d546b33018bf4fd7",
+      "docker/requirements.lock": "ec2e0f8c45843c34b7317c062f51cae592756ac7b6ed905bbd1a3f148eafa8d6",
+      "protected_robot_controller/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "protected_robot_controller/_framing.py": "18fec0c729d0f750f3a884d5abf3f142d6aac8f2aca2f2be1ec75fbc3dbd633f",
+      "protected_robot_controller/controller.py": "c6d9678f5eccd92e3092ef8290a8f4c31d31ac60fb28fb012560c0e5109a2303",
+      "protected_robot_controller/interface.py": "d71cedb785b78c369e1f05e91678b1f5cb0ae87ccd50fc27e8b86c5f0fd04be2",
+      "protected_robot_controller/limits.py": "3cfcdb881a887facd707170944b058226798bc2024b6a82da3f1397f207d62db",
+      "protected_robot_controller/protocol.py": "5dbc6f9ee69025454b661d44a2d9e88dcf2b744e8c11a1b4c25d684f624e5b13",
+      "ros2/prc_interfaces/CMakeLists.txt": "478c48288e1e761c5867980ff4836081f65cc5361f743e8b4f11df2727b0ebf1",
+      "ros2/prc_interfaces/package.xml": "7469f8a14553835f53879645ef80e22fdfb8de11a9b6be112e8f59141d951ccf",
+      "ros2/prc_interfaces/srv/Exchange.srv": "bb9b86600bdd02c6a33d204310f011becbd7d01a81abfced81d90f21aec54d40",
+      "scenes/manipulation/evidence_policy.json": "4affad2a1d6a17de5b6ddcb045e8c75f2af513e64fbbe6b8763dd20d7439e66b",
+      "scenes/manipulation/presentation.json": "3de03b855f05ffef61d3e97da99953e1e54eb56c7104210784b9fca06240852a",
+      "scenes/manipulation/profile.json": "efb49be1ff5fb23862730f5c877edafae5a46d991fb336d1923e93542944983f",
+      "scenes/manipulation/trajectories.json": "c959b806c8f986a4b7bdbe5773c4dbecff1cf60187bedefe656960aefb2a4f6b",
+      "tools/controller_fixture.py": "4f15c7775e5e308de17434b83ccd31cabcde093fa5fdb728af1e658fc3721c3b",
+      "tools/docker_common.sh": "aca51d216280469f321ef4569bf8a498afc805c06c36290dc9a1b6a4ac13363a",
+      "tools/fetch_scene_model.py": "332f217cecf90a6b4936b8c628cb58119c5aeb0a142b992634249fb7820a984e",
+      "tools/prc_security.py": "d7a7715773a3042f75de3c923ca390d5fcf6f0d6bcb6e2b6b31cca3ab7afb9af",
+      "tools/ros2_endpoint.py": "028d79dc2ac0035eb8e1240aad6365d1436407767cd85822d15abb1fcd363cfd",
+      "tools/ros2_server.py": "d17176dbceb5aaa782b48361b3aacd09555aeed73de3bec86d744fe470d95a5e",
+      "tools/run_ros2.sh": "6c755b6e1cf450667206ad28503e1a923fdb3994b84bf06dcb7acd04a023e549",
+      "tools/run_ros2_native.sh": "c976ee0758e4d6a131ce958e4541eec996885dbd58983c94a3632d4dd22238f0",
+      "tools/runtime_provenance.py": "9233cea8cfcfe9c20ddc67d92a5aa40339553c85d879502992e25f779771efc4",
+      "tools/scene_check.py": "b5e0d95413f06cdc9c91e98cca4f2d460b7130038f6cddb7863324f180ac81ed",
+      "tools/scene_evidence.py": "9e56eecd292788016a3b483ee4ca5d023d5955c1ff4db3b71bb4adcc204cbb36",
+      "tools/scene_faults.py": "f359f6f3dd87918d8b90f28aa16289bc54341809cc01eae2ea423562fa4d59cb",
+      "tools/scene_fixture.py": "fb78c0a0147bdf3618ee14046299f4a8d3dd1b8755d7a9b37b842df83246e4ce",
+      "tools/scene_objects.py": "46e833dc97fd7e470c4c8108a0defa38982b3bf17a8bf5b644f62c6a486bf74e",
+      "tools/signed_obstructions.py": "6aa29655f2a4edc3c53fa74f7074c62db181772ac6d453682f7f32f8fdee6a4d",
+      "tools/source_inventory.py": "37f3caddcd42f31ed37f2b7b245f68aad8e5860e7eea61cd2d00c5b839e05ed1",
+      "tools/validate_host.sh": "a99155a6632f84c31061cd2a2ed33d7528df3be3588455f35ec8368c36049636",
+      "tools/visual_runtime.json": "cadf4dc77da74adb406950107daab4db4d8ccd716bb118cb7c513c0bebf49932"
+    }
+  },
+  "integration_source_inputs": {
+    "scope": "PRC source, launcher, validator, dependency and configuration inputs only; manifest self-hash excluded",
+    "sha256": {
+      "docker/PRC.Dockerfile": "83e56ccad7e8006f0f201a938ef61cd0477a9272c9b6edcdd2a7ed726cca1fe1",
+      "docker/arm64-apt.lock.json": "94b7bfb6475879d95ee858a7bed35132c039f7475126765a06ef5bfd31ae577a",
+      "docker/arm64-wheels.lock.json": "fa3086653e439e176a1e8b1df827cd957ac618a30880d88107d833296fd06a22",
+      "docker/prc-requirements.lock": "a80e40a88c6cb291cc3e8e2757c328aa5382976a99f18c8388e9a8d052e90b5d",
+      "docker/stage_prc_context.py": "34ddd12be4e069dd903df1df246222a4fcbad5939824c00832b59ea37541ce48",
+      "docker/verify_prc_image.py": "033b290ce3f16e9a29e12e6f4600426035197c256dc340cf22eb89af4db81f16",
+      "requirements-dev.txt": "97bed26f5187c221f8e345637e7219cd47d184074c8301e5ce709ce3ca05e1c0",
+      "requirements-prc.txt": "963fbbf636d69631cb13c30f99d29a37112b5397146816d920a2e4a933298100",
+      "runtime/prc/__init__.py": "22f5cc8fced0797f00a329d4abd4128a53667564be583cd69bcf78d1423a78f4",
+      "runtime/prc/common.py": "7fb2ad87e98c37c3b141c8f3f89e5d54d02b44bbd4fd91f78e5b8e32f454c137",
+      "runtime/prc/lease_policy.py": "7d65f5ad6ca825e889715d966da9aa4affca0b99a9673aac626447f9e4319784",
+      "runtime/prc/network.py": "a91e7dd75e7fa341f8d6d0b426e0a4af9798968f2672ed303ec6731e99185e46",
+      "runtime/prc/setup.py": "609fd7cc15d53c41ae0f4abddbcec743d55460834a941086641eb2f0ea008c59",
+      "runtime/prc/test_dependency.py": "b0eaf4137ad4a154800fbe310cb93d8961f1dcea5a4630cb25d49874bd356f29",
+      "runtime/prc/test_lease_binding.py": "7d7ac2596bc76e8e89fcce0bb0c3a49abb185eab544bde42cab0ace5767cc315",
+      "runtime/prc/test_lease_policy.py": "367ce8e875f7e3ffe6e0a6f8adc8a580fda6ae38fee53d3c588e2ca740da866b",
+      "runtime/prc/test_lease_profile_contract.py": "21c57e198523490a95055b198c89ab17da2e0e5c5442635a2f6014b834e66dff",
+      "runtime/prc/test_leased_verification.py": "dcec351dc635426bdf4594fddd4caf2af6de194d7c903a1a482a94384c407d1a",
+      "runtime/prc/test_network.py": "124f6ac30e8df2cf7843e4b748351f1c498363efd8946e2a213926d233034f29",
+      "runtime/prc/test_setup.py": "616255d48492cf2734583c81dfe4f563d5408c9a13c31c2d65528607985d64a4",
+      "runtime/prc/test_transport.py": "5d88ef806d62d667f2a522618c67c2564015e2198bf9352d0374c2c0ec668874",
+      "runtime/prc/transport.py": "37bad76c6e25755d242e7b981957b9bb89aefe9e88f204458614ae2562d46aab",
+      "runtime/prc/verification.py": "10257c03c5941dfbf46e2458af4c42ffb9cfeef03ad37477e0a5e3e7b2d45d43",
+      "scripts/check_prc_manifest.py": "385451bc9d5f496807fd28f32116dfc8c25826cb1ba1dac18a046af89855bacd",
+      "scripts/run_prc_controller.sh": "8c255d944ff88adde30e2d637bf5f2e54e84075b6918fae0e4a311d7b88a5abb",
+      "scripts/validate_prc.sh": "f9e001d8a944b4712fb337089912ad56dc91505632c7b4d087496b16e47076e8",
+      "scripts/validate_public.sh": "d43da93f5fded1495bac93f77512aabef91f3388bbebe0f6eb717a8d22cdd11a",
+      "scripts/validate_scene.sh": "464f4ab94d87bb013f87da758c4e66d8dd19c84347ffed31e1dac85233191221"
+    }
+  },
+  "integration_trusted_setup": {
+    "commissioned": false,
+    "controller_evidence_public_der_sha256": null,
+    "policy_fingerprint_sha256": null,
+    "receipt_issuer_certification": null,
+    "receipt_issuer_uuid": null,
+    "status": "Uncommissioned in the source tree. A deployment manifest derived from this file carries the commissioned public identity pins.",
+    "ta_binary_sha256": null,
+    "ta_command_public_der_sha256": null,
+    "ta_uuid": null
+  },
+  "runtime": {
+    "controller_ros_image_id": null,
+    "controller_ros_image_platform": null,
+    "dds_profile_sha256": {
+      "jetson": "4a433840a2ec3b21238284dd3622ee6c07fb406e800ebc9ffcabbf8ce0ebdf84",
+      "workstation": "b72d80c9fb3bbbe3871248d99aca1b4eb1854366f987d48ed023770843c9b0ef"
+    },
+    "native_runtime_identity": null,
+    "normal_world_image_platforms": {
+      "jetson": null,
+      "workstation": null
+    },
+    "normal_world_images": {
+      "jetson": null,
+      "workstation": null
+    },
+    "physical_ethernet": {
+      "jetson": {
+        "interface": null,
+        "ipv4": null,
+        "mac": null
+      },
+      "workstation": {
+        "interface": null,
+        "ipv4": null,
+        "mac": null
+      }
+    },
+    "scope": "Uncommissioned selected-source runtime. DDS hashes identify checked-in examples; physical interface fields remain unset. Profile runtime_image is historical calibration only."
+  },
+  "schema_version": 3,
+  "sources": {
+    "lease_execution_ta": {
+      "admission_status": "Source rename only; a rebuilt binary requires freshly matched measurements and re-admission before use",
+      "admitted_caller_uuid": "877663a7-e7d8-4e3d-82f9-0c1b078f3075",
+      "header": "runtime/cell/tee/ta/include/lease_execution_ta.h",
+      "historical_name": "Manufacturing TA",
+      "name": "Lease Execution TA",
+      "naming_record": "docs/ARCHITECTURE.md",
+      "source": "runtime/cell/tee/ta/lease_execution_ta.c",
+      "source_identifier": "lease_execution_ta"
+    },
+    "original_accountability_baseline": {
+      "commit": "3930566ea892732ef0bf1fe61b4abaf3e026572c",
+      "public_main_verified_utc_date": "2026-11-05",
+      "repository": "https://github.com/Jabobu/accountable-leasing"
+    },
+    "published_scene": {
+      "public_main_verified_utc_date": "2026-11-05",
+      "vendored": false
+    }
+  },
+  "status": "Published scene source pinned. The lease profile selects v3. Physical deployment, receipt-issuer admission and runtime key pins are uncommissioned in this source manifest."
+}
