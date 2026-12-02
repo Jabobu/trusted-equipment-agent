@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import select
 import shlex
 import signal
 import subprocess
@@ -37,6 +38,7 @@ from protocol.prc.lease import (
     encode_agreement,
     encode_intent,
     sign as prc_sign,
+    verify as verify_prc_signature,
 )
 from protocol.receipts import client_protocol as cp
 from protocol.receipts import platform_attestation as pa
@@ -86,7 +88,7 @@ def _cosign_v2_with_cryptography(receipt: cp.ReceiptV2, private_key: ec.Elliptic
     return sig
 
 
-def _start_controller(site: dict, run_dir: Path) -> tuple[subprocess.Popen, Path]:
+def _start_controller(site: dict, run_dir: Path, on_spawn=None) -> tuple[subprocess.Popen, Path]:
     check = subprocess.run(["pgrep", "-af", "tools.ros2_server"], capture_output=True, text=True)
     existing = [ln for ln in check.stdout.splitlines() if "tools.ros2_server" in ln and "pgrep" not in ln]
     if existing:
@@ -105,7 +107,7 @@ def _start_controller(site: dict, run_dir: Path) -> tuple[subprocess.Popen, Path
     log_path = out_parent / "normal.log"
 
     env = {
-        **{k: v for k, v in os.environ.items() if k not in ("SSHPASS", "JETSON_SSH_PASSWORD")},
+        **{k: v for k, v in os.environ.items() if k not in ("SSHPASS", "JETSON_SSH_PASSWORD", "RELAY_TOKEN")},
         "ISAAC_PYTHON": str(ctrl["isaac_python"]),
         "PRC_ROS_PREFIX": str(ctrl["prc_ros_prefix"]),
         "FASTRTPS_DEFAULT_PROFILES_FILE": str(dds_profile),
@@ -117,64 +119,60 @@ def _start_controller(site: dict, run_dir: Path) -> tuple[subprocess.Popen, Path
     if ctrl.get("python_path"):
         env["PYTHONPATH"] = str(ctrl["python_path"])
 
-    log_handle = open(log_path, "ab")
-    proc = subprocess.Popen(
-        [
-            "bash",
-            str(scene / "tools/run_ros2_native.sh"),
-            "server",
-            str(keys_dir),
-            str(out_parent),
-            "normal",
-            "normal",
-        ],
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        env=env,
-        start_new_session=True,
-    )
-    log_handle.close()
-
-    _log(f"Started headless Isaac Sim ROS 2 controller (pid={proc.pid}); waiting for {READY_LINE} ...")
-    deadline = time.monotonic() + ready_timeout
-    while True:
-        text = log_path.read_text(errors="replace") if log_path.exists() else ""
-        if READY_LINE in text:
-            _log("Isaac Sim ROS 2 controller is READY.")
-            return proc, log_path
-        if proc.poll() is not None:
-            tail = text[-1200:]
-            raise RuntimeError(f"controller exited early ({proc.returncode}):\n{tail}")
-        if time.monotonic() > deadline:
-            _stop_controller(proc)
-            raise RuntimeError(f"controller timed out after {ready_timeout}s; see {log_path}")
-        time.sleep(1.0)
+    with open(log_path, "ab") as log_handle:
+        proc = subprocess.Popen(
+            [
+                "bash",
+                str(scene / "tools/run_ros2_native.sh"),
+                "server",
+                str(keys_dir),
+                str(out_parent),
+                "normal",
+                "normal",
+            ],
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+        )
+    try:
+        if on_spawn:
+            on_spawn(proc)
+        _log(f"Started headless Isaac Sim ROS 2 controller (pid={proc.pid}); waiting for {READY_LINE} ...")
+        deadline = time.monotonic() + ready_timeout
+        while True:
+            text = log_path.read_text(errors="replace") if log_path.exists() else ""
+            if READY_LINE in text:
+                _log("Isaac Sim ROS 2 controller is READY.")
+                return proc, log_path
+            if proc.poll() is not None:
+                tail = text[-1200:]
+                raise RuntimeError(f"controller exited early ({proc.returncode}):\n{tail}")
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"controller timed out after {ready_timeout}s; see {log_path}")
+            time.sleep(1.0)
+    except BaseException:
+        _stop_controller(proc)
+        raise
 
 
 def _stop_controller(proc: subprocess.Popen | None) -> None:
     if proc is None:
         return
-    try:
-        os.killpg(proc.pid, signal.SIGINT)
-    except ProcessLookupError:
-        return
-    deadline = time.monotonic() + 30.0
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return
-        time.sleep(0.5)
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
+    for sig, seconds in ((signal.SIGINT, 30), (signal.SIGTERM, 10), (signal.SIGKILL, 5)):
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, sig)
         except ProcessLookupError:
-            pass
+            return
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            proc.poll()  # Reap the child, but wait for its whole group to exit.
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.2)
 
 
 class JetsonRelayClient:
@@ -184,6 +182,9 @@ class JetsonRelayClient:
         self.site = site
         self.worker_script = worker_script
         self.run_tag = run_tag
+        self.control_timeout = float(site["jetson"].get("control_timeout_seconds", 30))
+        self.dispatch_timeout = float(site["jetson"].get("dispatch_timeout_seconds", 90))
+        self.usable = True
         j = site["jetson"]
         self.ssh_target = f"{j['ssh_user']}@{j['ssh_host']}"
         self.remote_tmp = f"/tmp/concordium-step1-{run_tag}"
@@ -290,27 +291,51 @@ class JetsonRelayClient:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=sys.stderr,
-            text=True,
-            bufsize=1,
+            bufsize=0,
         )
         ready = self._read_reply()
         if not ready.get("ok") or ready.get("event") != "ready":
             raise RuntimeError(f"Jetson relay failed to start: {ready}")
         return ready
 
-    def _read_reply(self) -> dict:
+    def _read_reply(self, timeout=None) -> dict:
         assert self.proc is not None and self.proc.stdout is not None
-        line = self.proc.stdout.readline()
-        if not line:
-            rc = self.proc.poll()
-            raise RuntimeError(f"Jetson relay closed stdout unexpectedly (rc={rc})")
-        return json.loads(line)
+        fd = self.proc.stdout.fileno()
+        deadline = time.monotonic() + (self.control_timeout if timeout is None else timeout)
+        line = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                raise TimeoutError("Timed out waiting for Jetson relay")
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                raise RuntimeError("Jetson relay closed stdout")
+            line.extend(chunk)
+            if len(line) > 2 * 1024 * 1024:
+                raise ValueError("Oversized Jetson reply")
+            if b"\n" in chunk:
+                return json.loads(line)
 
     def call(self, payload: dict) -> dict:
+        if not self.usable:
+            raise RuntimeError("Jetson transport requires reconnection")
         assert self.proc is not None and self.proc.stdin is not None
-        self.proc.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
-        self.proc.stdin.flush()
-        reply = self._read_reply()
+        timeout = self.dispatch_timeout if payload["op"] == "dispatch" else self.control_timeout
+        deadline = time.monotonic() + timeout
+        try:
+            # Nonblocking writes also bound a dispatch to a stalled SSH child.
+            fd = self.proc.stdin.fileno()
+            os.set_blocking(fd, False)
+            data = memoryview((json.dumps(payload, separators=(",", ":")) + "\n").encode())
+            while data:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
+                    raise TimeoutError("Timed out sending to Jetson relay")
+                data = data[os.write(fd, data):]
+            reply = self._read_reply(deadline - time.monotonic())
+        except BaseException:
+            self.usable = False  # A late reply must never answer a different command.
+            raise
         if not reply.get("ok"):
             raise RuntimeError(f"Jetson relay op={payload.get('op')} failed: {reply.get('error')}")
         return reply
@@ -319,7 +344,7 @@ class JetsonRelayClient:
         if self.proc is not None:
             try:
                 if self.proc.poll() is None and self.proc.stdin is not None:
-                    self.proc.stdin.write(json.dumps({"op": "quit"}) + "\n")
+                    self.proc.stdin.write(b'{"op":"quit"}\n')
                     self.proc.stdin.flush()
                     self.proc.wait(timeout=15)
             except Exception:
@@ -328,11 +353,296 @@ class JetsonRelayClient:
                     self.proc.wait(timeout=5)
                 except Exception:
                     self.proc.kill()
+                    self.proc.wait()
             self.proc = None
+        j = self.site["jetson"]
+        docker = shlex.join([j["release_dir"] + "/toolchain/bin/docker", "--host", "unix://" + j["docker_socket"]])
+        try:
+            self._ssh_check(f"{docker} rm -f {shlex.quote('concordium-step1-' + self.run_tag)}", timeout=15)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            pass  # --rm may already have removed it.
         try:
             self._ssh_check(f"rm -rf {shlex.quote(self.remote_tmp)}", timeout=15)
         except Exception:
             pass
+
+
+def check_motion_receipt(receipt, evidence, dispatch):
+    if evidence.get("terminal_state") != "COMPLETE" or evidence.get("partial") is not False:
+        raise RuntimeError("Incomplete controller motion evidence")
+    if (receipt.command_digest != hashlib.sha256(bytes.fromhex(dispatch["command"])).digest() or
+            receipt.sensor_digest != hashlib.sha256(bytes.fromhex(dispatch["report"])).digest() or
+            receipt.policy_verdict != 0 or receipt.post_fk_ok):
+        raise RuntimeError("Receipt differs from approved command, report or PRC profile")
+
+
+class VerifiedLease:
+    """Run a hardware lease from confirmed receipts and a checkpointed buyer key."""
+    def __init__(self, site, relay, state, checkpoint):
+        self.relay, self.state, self.checkpoint = relay, state, checkpoint
+        self.job_id_hex = state["job_id"]
+        self.job_id = bytes.fromhex(self.job_id_hex)
+        self.scope_mask = state["scope_mask"]
+        self.events = []
+        ws_root = Path(site["workstation"]["root"])
+        ctrl = site["controller"]
+
+        # Load pinned V1 scene & policy modules on the workstation for independent evidence verification
+        scene_path = ctrl["scene_checkout"]
+        manifest_path = str(ws_root / "public" / "deployment-final.json")
+        policy_path = str(ws_root / "public" / "policy.json")
+        runtime_path = str(ws_root / "public" / "runtime-normal.json")
+        policy_fp = ctrl["policy_fingerprint"]
+
+        pinned_scene(scene_path, manifest_path)
+        self.protocol, _, self.fixture, scene_mod, _, self.checker_module = modules()
+        pins = trusted_identity_pins(manifest_path)
+        policy, self.fingerprint = require_lease_policy(policy_path, self.protocol, self.fixture, scene_mod, policy_fp, pins)
+        self.descriptor = policy["descriptor"]
+        self.authority_key = load_der_public_key(self.descriptor["ta_command_public_der"])
+        self.evidence_key = load_der_public_key(self.descriptor["controller_evidence_public_der"])
+        self.checker = self.checker_module.SceneChecker(self.authority_key, self.evidence_key, self.checker_module.load_policy())
+        _, self.program = scene_mod.read_configuration()
+        self.runtime_bytes = Path(runtime_path).read_bytes()
+
+        if state.get("signed_agreement_hex"):
+            self.challenge = bytes.fromhex(state["opening_challenge_hex"])
+            self.evidence_hex = state["opening_evidence_hex"]
+            self.att = pa.PlatformAttestationEvidence.from_hex(self.evidence_hex)
+            self.customer_priv = ec.derive_private_key(int(state["customer_priv_hex"], 16), ec.SECP256R1())
+            self.customer_xy = _pub_xy(self.customer_priv)
+            self.signed_agreement = bytes.fromhex(state["signed_agreement_hex"])
+            self.agreement_body = self.signed_agreement[:-64]
+            self.agreement_hash = hashlib.sha256(self.agreement_body).digest()
+            verify_prc_signature(self.agreement_body, self.signed_agreement[-64:], self.customer_xy)
+            receipts = [cp.ReceiptV2.from_hex(r) for r in state["receipts"]]
+            if (cp.verify_chain_v2(receipts, self.att.receipt_public_key) or
+                    any(r.job_id != self.job_id or not cp.verify_client_cosig_v2(r, self.customer_xy) for r in receipts)):
+                raise RuntimeError("Invalid saved receipt chain")
+            if (self.att.purpose != pa.PURPOSE_OPENING or self.att.challenge != self.challenge or self.customer_xy.hex() != state["customer_xy_hex"] or
+                    self.agreement_body != encode_agreement(job_id=self.job_id, customer_xy=self.customer_xy,
+                        policy_fingerprint=bytes.fromhex(self.fingerprint), scope_mask=self.scope_mask)):
+                raise RuntimeError("Saved opening identity or lease agreement mismatch")
+
+    def save(self, **changes):
+        self.state.update(changes)
+        self.checkpoint()
+
+    def open(self):
+        self.challenge = os.urandom(32)
+        _log(f"Requesting fresh OP-TEE opening attestation (challenge={self.challenge.hex()[:16]}...) ...")
+        att_reply = self.relay.call({"op": "attest", "challenge_hex": self.challenge.hex()})
+        self.evidence_hex = att_reply["evidence_hex"]
+        self.att = pa.PlatformAttestationEvidence.from_hex(self.evidence_hex)
+        if self.att.purpose != pa.PURPOSE_OPENING or self.att.challenge != self.challenge:
+            raise RuntimeError("opening attestation purpose or challenge mismatch")
+        _log(
+            f"Verified OP-TEE opening attestation: device_id={self.att.device_id.hex()[:16]}... "
+            f"ta_uuid={self.att.ta_uuid.hex()}"
+        )
+
+        # Sign the PRC agreement for the supplied job ID.
+        self.customer_priv = ec.generate_private_key(ec.SECP256R1())
+        self.customer_xy = _pub_xy(self.customer_priv)
+        self.agreement_body = encode_agreement(
+            job_id=self.job_id,
+            customer_xy=self.customer_xy,
+            policy_fingerprint=bytes.fromhex(self.fingerprint),
+            scope_mask=self.scope_mask,
+        )
+        self.signed_agreement = self.agreement_body + prc_sign(self.agreement_body, self.customer_priv)
+        self.agreement_hash = hashlib.sha256(self.agreement_body).digest()
+        _log(f"Opening hardware lease on Jetson TA (job_id={self.job_id_hex[:16]}..., scope_mask={self.scope_mask}) ...")
+
+        self.save(customer_priv_hex=self.customer_priv.private_numbers().private_value.to_bytes(32, "big").hex(),
+                  customer_xy_hex=self.customer_xy.hex(), opening_evidence_hex=self.evidence_hex,
+                  opening_challenge_hex=self.challenge.hex(), signed_agreement_hex=self.signed_agreement.hex(),
+                  phase="begin_job")
+        reply = self.relay.call({"op": "begin_job", "signed_agreement_hex": self.signed_agreement.hex()})
+        self.accept_opening(reply["receipt0_hex"])
+
+    def accept_opening(self, receipt_hex):
+        r0 = cp.ReceiptV2.from_hex(receipt_hex)
+        if not cp.verify_jetson_sig_v2(r0, self.att.receipt_public_key):
+            raise RuntimeError("Receipt 0 TA signature invalid")
+        if r0.job_id != self.job_id or r0.sequence != 0 or r0.command_digest != cp.sha256(self.job_id + self.customer_xy):
+            raise RuntimeError("Receipt 0 opening fields mismatch")
+        if r0.sensor_digest != self.agreement_hash or r0.post_fk_ok:
+            raise RuntimeError("Receipt 0 agreement hash or post_fk_ok mismatch")
+
+        self.events.append({
+            "job_id": self.job_id_hex,
+            "event": "begin_job",
+            "client_pubkey": self.customer_xy.hex(),
+            "platform_attestation_evidence_hex": self.evidence_hex,
+            "prc_signed_agreement": self.signed_agreement.hex(),
+            "receipt": r0.to_hex(),
+        })
+
+        r0_confirmed = self.confirm(r0)
+        self.events.append({"job_id": self.job_id_hex, "event": "confirm_state", "receipt": r0_confirmed.to_hex()})
+
+    def begin_run(self):
+        self.save(phase="begin_run")
+        reply = self.relay.call({"op": "begin_run", "scenario": "normal"})
+        self.save(run_nonce_hex=reply["run_nonce_hex"], phase="run_ready")
+
+    def confirm(self, receipt):
+        cosig = _cosign_v2_with_cryptography(receipt, self.customer_priv)
+        confirmed = cp.ReceiptV2(**{**receipt.__dict__, "client_cosig": cosig})
+        self.save(confirming_receipt=confirmed.to_hex(), phase="confirm")
+        self.relay.call({"op": "confirm", "client_cosig_hex": cosig.hex()})
+        self.record_confirmation()
+        return confirmed
+
+    def record_confirmation(self):
+        self.save(receipts=[*self.state["receipts"], self.state["confirming_receipt"]],
+                  confirming_receipt=None, phase="confirmed")
+
+    def bundle(self):
+        bundle = {"source": "jetson_optee_live", "lease_id": self.job_id_hex,
+                  "platform_attestation_evidence_hex": self.evidence_hex, "client_pubkey": self.customer_xy.hex(),
+                  "prc_agreement": self.signed_agreement.hex(), "receipts": list(self.state["receipts"])}
+        if self.state.get("terminal_receipt"):
+            bundle["terminal_receipt"] = self.state["terminal_receipt"]
+        return bundle
+
+    def move(self, op_index):
+        seq_num = op_index + 1
+        if (op_index not in (0, 1) or not self.scope_mask & (1 << op_index)
+                or len(self.state["receipts"]) != seq_num):
+            raise ValueError("Operation outside lease scope or sequence")
+        run_nonce = bytes.fromhex(self.state["run_nonce_hex"])
+        r0_hash = cp.receipt_v2_full_hash(cp.ReceiptV2.from_hex(self.state["receipts"][0]))
+        prev_receipt = cp.ReceiptV2.from_hex(self.state["receipts"][-1])
+        max_expiry_ns = time.monotonic_ns() + WORK_EXPIRY_SECONDS * 10**9
+        op_label = "A" if op_index == 0 else "B"
+        binding = dict(
+            self.descriptor["static_bindings"][SCENARIOS.index("normal")][op_index],
+            run_id="normal-" + run_nonce.hex(),
+            runtime_metadata_sha256=hashlib.sha256(self.runtime_bytes).hexdigest(),
+        )
+        binding_raw = self.protocol.encode(binding)
+        intent_body = encode_intent(
+            job_id=self.job_id,
+            receipt0_hash=r0_hash,
+            customer_xy=self.customer_xy,
+            policy_fingerprint=bytes.fromhex(self.fingerprint),
+            agreement_hash=self.agreement_hash,
+            receipt_sequence=seq_num,
+            operation_id=derive_operation_id(self.job_id, r0_hash, seq_num),
+            run_nonce=run_nonce,
+            scenario=SCENARIOS.index("normal"),
+            operation_index=op_index,
+            static_command_sha256=hashlib.sha256(self.descriptor["static_commands"][op_index]).digest(),
+            binding_sha256=hashlib.sha256(binding_raw).digest(),
+            controller_seq_min=seq_num,
+            controller_seq_max=seq_num,
+            max_expiry_ns=max_expiry_ns,
+        )
+        signed_intent = intent_body + prc_sign(intent_body, self.customer_priv)
+
+        _log(f"Dispatching Move {op_label} (op={op_index}, seq={seq_num}) through Jetson TA -> ROS 2 -> Isaac Sim ...")
+        t0 = time.monotonic()
+        self.save(phase="dispatch")
+        disp = self.relay.call({
+            "op": "dispatch",
+            "signed_intent_hex": signed_intent.hex(),
+            "binding_hex": binding_raw.hex(),
+            "runtime_hex": self.runtime_bytes.hex(),
+            "operation_index": op_index,
+        })["result"]
+        dt = time.monotonic() - t0
+        _log(f"Move {op_label} completed in {dt:.2f}s (status={disp['status']}).")
+        if disp["status"] != "AUTHENTICATED_PENDING_CUSTOMER_ACCEPTANCE":
+            raise RuntimeError(f"unexpected dispatch status: {disp['status']}")
+
+        # Independent customer-side verification of controller motion evidence
+        verdict, _, ev = verify_leased_pair(
+            agreement_raw=self.agreement_body,
+            signed_intent=signed_intent,
+            expected_job_id=self.job_id,
+            expected_origin=r0_hash,
+            expected_customer_xy=self.customer_xy,
+            expected_policy=bytes.fromhex(self.fingerprint),
+            expected_receipt_sequence=seq_num,
+            expected_binding=binding,
+            runtime_json=self.runtime_bytes,
+            hello_raw=bytes.fromhex(disp["hello"]),
+            binding_raw=bytes.fromhex(disp["binding"]),
+            command_raw=bytes.fromhex(disp["command"]),
+            report_raw=bytes.fromhex(disp["report"]),
+            authority_key=self.authority_key,
+            evidence_key=self.evidence_key,
+            checker=self.checker,
+            protocol=self.protocol,
+            fixture=self.fixture,
+            scene_checker=self.checker_module,
+            program=self.program,
+            expected_static_sha256=hashlib.sha256(self.descriptor["static_commands"][op_index]).digest(),
+        )
+        _log(
+            f"Independent SceneChecker verdict for Move {op_label}: "
+            f"evidence_validation={verdict.get('evidence_validation')} "
+            f"motion_verdict={verdict.get('motion_verdict')} "
+            f"terminal_state={ev.get('terminal_state')}"
+        )
+        if verdict.get("evidence_validation") != "VALID" or verdict.get("motion_verdict") != "CONFORMANT":
+            raise RuntimeError(f"independent controller verification failed: {verdict}")
+
+        rn = cp.ReceiptV2.from_hex(disp["receipt"])
+        if not cp.verify_jetson_sig_v2(rn, self.att.receipt_public_key):
+            raise RuntimeError(f"Receipt {seq_num} TA signature invalid")
+        if (rn.job_id != self.job_id or rn.sequence != seq_num or
+                rn.prev_hash != cp.receipt_v2_full_hash(prev_receipt) or rn.origin_hash != r0_hash):
+            raise RuntimeError(f"Receipt {seq_num} chain link invalid")
+
+        check_motion_receipt(rn, ev, disp)
+        self.events.append({"job_id": self.job_id_hex, "event": "prc_execution", "receipt": rn.to_hex()})
+        rn_confirmed = self.confirm(rn)
+        self.events.append({"job_id": self.job_id_hex, "event": "prc_receipt_confirmed", "receipt": rn_confirmed.to_hex()})
+        return self.bundle()
+
+    def close(self):
+        self.save(phase="close")
+        reply = self.relay.call({"op": "close_job"})
+        self.accept_terminal(reply)
+        return reply
+
+    def accept_terminal(self, close_reply):
+        prev_receipt = cp.ReceiptV2.from_hex(self.state["receipts"][-1])
+        r0_hash = cp.receipt_v2_full_hash(cp.ReceiptV2.from_hex(self.state["receipts"][0]))
+        term_hex = close_reply["terminal_receipt_hex"]
+        term = cp.ReceiptV2.from_hex(term_hex)
+        if not cp.verify_jetson_sig_v2(term, self.att.receipt_public_key):
+            raise RuntimeError("Terminal receipt TA signature invalid")
+        if (term.job_id != self.job_id or term.sequence != prev_receipt.sequence + 1 or
+                term.prev_hash != cp.receipt_v2_full_hash(prev_receipt) or term.origin_hash != r0_hash or
+                any(term.command_digest) or any(term.sensor_digest) or term.post_fk_ok or
+                term.policy_verdict != 0 or any(term.client_cosig)):
+            raise RuntimeError("Terminal receipt chain or closing fields invalid")
+        if close_reply["ta"]["state"] != "idle":
+            raise RuntimeError(f"TA did not return to idle after close_job: {close_reply['ta']}")
+        self.events.append({"job_id": self.job_id_hex, "event": "close_job", "receipt": term_hex})
+        _log(
+            f"Lease closed cleanly! Terminal receipt seq={term.sequence}, "
+            f"hash={cp.receipt_v2_full_hash(term).hex()[:16]}..., TA state={close_reply['ta']['state']}."
+        )
+
+        self.save(terminal_receipt=term_hex, phase="closed")
+
+
+def verified_lease(site, relay, job_id: bytes, scope_mask: int):
+    lease = VerifiedLease(site, relay, dict(job_id=job_id.hex(), scope_mask=scope_mask, receipts=[]), lambda: None)
+    lease.open()
+    lease.begin_run()
+    action = yield lease.move(0)
+    if action == "B":
+        action = yield lease.move(1)
+    if action != "close":
+        raise ValueError("Expected close")
+    reply = lease.close()
+    yield lease.bundle(), lease.events, lease.challenge, lease.att, lease.agreement_hash, reply
 
 
 def main() -> int:
@@ -350,30 +660,10 @@ def main() -> int:
         raise ValueError("operations must be '0' (Move A) or '0,1' (Move A + Move B)")
 
     site = json.loads(Path(args.site).read_text())
-    ws_root = Path(site["workstation"]["root"])
-    ctrl = site["controller"]
 
     run_tag = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     run_dir = REPO_ROOT / "concordium" / "data" / f"step1-{run_tag}"
     run_dir.mkdir(parents=True, mode=0o700)
-
-    # Load pinned V1 scene & policy modules on the workstation for independent evidence verification
-    scene_path = ctrl["scene_checkout"]
-    manifest_path = str(ws_root / "public" / "deployment-final.json")
-    policy_path = str(ws_root / "public" / "policy.json")
-    runtime_path = str(ws_root / "public" / "runtime-normal.json")
-    policy_fp = ctrl["policy_fingerprint"]
-
-    pinned_scene(scene_path, manifest_path)
-    protocol, _, fixture, scene_mod, _, checker_module = modules()
-    pins = trusted_identity_pins(manifest_path)
-    policy, fingerprint = require_lease_policy(policy_path, protocol, fixture, scene_mod, policy_fp, pins)
-    descriptor = policy["descriptor"]
-    authority_key = load_der_public_key(descriptor["ta_command_public_der"])
-    evidence_key = load_der_public_key(descriptor["controller_evidence_public_der"])
-    checker = checker_module.SceneChecker(authority_key, evidence_key, checker_module.load_policy())
-    _, program = scene_mod.read_configuration()
-    runtime_bytes = Path(runtime_path).read_bytes()
 
     controller_proc = None
     relay = None
@@ -389,175 +679,18 @@ def main() -> int:
         if ready["ta"]["state"] != "idle":
             raise RuntimeError(f"Jetson TA is not idle before Step 1: {ready['ta']}")
 
-        # 3. Fresh opening attestation
-        challenge = os.urandom(32)
-        _log(f"Requesting fresh OP-TEE opening attestation (challenge={challenge.hex()[:16]}...) ...")
-        att_reply = relay.call({"op": "attest", "challenge_hex": challenge.hex()})
-        evidence_hex = att_reply["evidence_hex"]
-        att = pa.PlatformAttestationEvidence.from_hex(evidence_hex)
-        if att.purpose != pa.PURPOSE_OPENING or att.challenge != challenge:
-            raise RuntimeError("opening attestation purpose or challenge mismatch")
-        _log(
-            f"Verified OP-TEE opening attestation: device_id={att.device_id.hex()[:16]}... "
-            f"ta_uuid={att.ta_uuid.hex()}"
-        )
-
-        # 4. Generate fresh job ID & ephemeral P-256 customer signing key, sign 216-byte PRC agreement
-        job_id = os.urandom(32)
-        job_id_hex = job_id.hex()
-        customer_priv = ec.generate_private_key(ec.SECP256R1())
-        customer_xy = _pub_xy(customer_priv)
-        agreement_body = encode_agreement(
-            job_id=job_id,
-            customer_xy=customer_xy,
-            policy_fingerprint=bytes.fromhex(fingerprint),
-            scope_mask=args.scope_mask,
-        )
-        signed_agreement = agreement_body + prc_sign(agreement_body, customer_priv)
-        agreement_hash = hashlib.sha256(agreement_body).digest()
-        _log(f"Opening hardware lease on Jetson TA (job_id={job_id_hex[:16]}..., scope_mask={args.scope_mask}) ...")
-
-        events: list[dict] = []
-
-        # 5. begin_job -> Receipt 0 -> verify -> co-sign -> confirm
-        r0_reply = relay.call({"op": "begin_job", "signed_agreement_hex": signed_agreement.hex()})
-        r0 = cp.ReceiptV2.from_hex(r0_reply["receipt0_hex"])
-        if not cp.verify_jetson_sig_v2(r0, att.receipt_public_key):
-            raise RuntimeError("Receipt 0 TA signature invalid")
-        if r0.job_id != job_id or r0.sequence != 0 or r0.command_digest != cp.sha256(job_id + customer_xy):
-            raise RuntimeError("Receipt 0 opening fields mismatch")
-        if r0.sensor_digest != agreement_hash or r0.post_fk_ok:
-            raise RuntimeError("Receipt 0 agreement hash or post_fk_ok mismatch")
-
-        events.append({
-            "job_id": job_id_hex,
-            "event": "begin_job",
-            "client_pubkey": customer_xy.hex(),
-            "platform_attestation_evidence_hex": evidence_hex,
-            "prc_signed_agreement": signed_agreement.hex(),
-            "receipt": r0.to_hex(),
-        })
-
-        r0_cosig = _cosign_v2_with_cryptography(r0, customer_priv)
-        relay.call({"op": "confirm", "client_cosig_hex": r0_cosig.hex()})
-        r0_confirmed = cp.ReceiptV2(**{**r0.__dict__, "client_cosig": r0_cosig})
-        r0_hash = cp.receipt_v2_full_hash(r0_confirmed)
-        events.append({"job_id": job_id_hex, "event": "confirm_state", "receipt": r0_confirmed.to_hex()})
-        _log(f"Co-signed & confirmed Receipt 0 (hash={r0_hash.hex()[:16]}...).")
-
-        # 6. begin_run("normal")
-        run_reply = relay.call({"op": "begin_run", "scenario": "normal"})
-        run_nonce = bytes.fromhex(run_reply["run_nonce_hex"])
-        _log(f"TA began PRC run (run_nonce={run_nonce.hex()}).")
-
-        # 7. Dispatch requested operations (Move A = 0, optionally Move B = 1)
-        prev_receipt = r0_confirmed
-        confirmed_receipts = [r0_confirmed]
-        max_expiry_ns = time.monotonic_ns() + WORK_EXPIRY_SECONDS * 10**9
-
-        for seq_num, op_index in enumerate(operations, start=1):
-            op_label = "A" if op_index == 0 else "B"
-            binding = dict(
-                descriptor["static_bindings"][SCENARIOS.index("normal")][op_index],
-                run_id="normal-" + run_nonce.hex(),
-                runtime_metadata_sha256=hashlib.sha256(runtime_bytes).hexdigest(),
-            )
-            binding_raw = protocol.encode(binding)
-            intent_body = encode_intent(
-                job_id=job_id,
-                receipt0_hash=r0_hash,
-                customer_xy=customer_xy,
-                policy_fingerprint=bytes.fromhex(fingerprint),
-                agreement_hash=agreement_hash,
-                receipt_sequence=seq_num,
-                operation_id=derive_operation_id(job_id, r0_hash, seq_num),
-                run_nonce=run_nonce,
-                scenario=SCENARIOS.index("normal"),
-                operation_index=op_index,
-                static_command_sha256=hashlib.sha256(descriptor["static_commands"][op_index]).digest(),
-                binding_sha256=hashlib.sha256(binding_raw).digest(),
-                controller_seq_min=1,
-                controller_seq_max=len(operations),
-                max_expiry_ns=max_expiry_ns,
-            )
-            signed_intent = intent_body + prc_sign(intent_body, customer_priv)
-
-            _log(f"Dispatching Move {op_label} (op={op_index}, seq={seq_num}) through Jetson TA -> ROS 2 -> Isaac Sim ...")
-            t0 = time.monotonic()
-            disp = relay.call({
-                "op": "dispatch",
-                "signed_intent_hex": signed_intent.hex(),
-                "binding_hex": binding_raw.hex(),
-                "runtime_hex": runtime_bytes.hex(),
-                "operation_index": op_index,
-            })["result"]
-            dt = time.monotonic() - t0
-            _log(f"Move {op_label} completed in {dt:.2f}s (status={disp['status']}).")
-            if disp["status"] != "AUTHENTICATED_PENDING_CUSTOMER_ACCEPTANCE":
-                raise RuntimeError(f"unexpected dispatch status: {disp['status']}")
-
-            # Independent customer-side verification of controller motion evidence
-            verdict, _, ev = verify_leased_pair(
-                agreement_raw=agreement_body,
-                signed_intent=signed_intent,
-                expected_job_id=job_id,
-                expected_origin=r0_hash,
-                expected_customer_xy=customer_xy,
-                expected_policy=bytes.fromhex(fingerprint),
-                expected_receipt_sequence=seq_num,
-                expected_binding=binding,
-                runtime_json=runtime_bytes,
-                hello_raw=bytes.fromhex(disp["hello"]),
-                binding_raw=bytes.fromhex(disp["binding"]),
-                command_raw=bytes.fromhex(disp["command"]),
-                report_raw=bytes.fromhex(disp["report"]),
-                authority_key=authority_key,
-                evidence_key=evidence_key,
-                checker=checker,
-                protocol=protocol,
-                fixture=fixture,
-                scene_checker=checker_module,
-                program=program,
-                expected_static_sha256=hashlib.sha256(descriptor["static_commands"][op_index]).digest(),
-            )
-            _log(
-                f"Independent SceneChecker verdict for Move {op_label}: "
-                f"evidence_validation={verdict.get('evidence_validation')} "
-                f"motion_verdict={verdict.get('motion_verdict')} "
-                f"terminal_state={ev.get('terminal_state')}"
-            )
-            if verdict.get("evidence_validation") != "VALID" or verdict.get("motion_verdict") != "CONFORMANT":
-                raise RuntimeError(f"independent controller verification failed: {verdict}")
-
-            rn = cp.ReceiptV2.from_hex(disp["receipt"])
-            if not cp.verify_jetson_sig_v2(rn, att.receipt_public_key):
-                raise RuntimeError(f"Receipt {seq_num} TA signature invalid")
-            if rn.prev_hash != cp.receipt_v2_full_hash(prev_receipt) or rn.origin_hash != r0_hash:
-                raise RuntimeError(f"Receipt {seq_num} chain link invalid")
-
-            events.append({"job_id": job_id_hex, "event": "prc_execution", "receipt": rn.to_hex()})
-            rn_cosig = _cosign_v2_with_cryptography(rn, customer_priv)
-            relay.call({"op": "confirm", "client_cosig_hex": rn_cosig.hex()})
-            rn_confirmed = cp.ReceiptV2(**{**rn.__dict__, "client_cosig": rn_cosig})
-            confirmed_receipts.append(rn_confirmed)
-            prev_receipt = rn_confirmed
-            events.append({"job_id": job_id_hex, "event": "prc_receipt_confirmed", "receipt": rn_confirmed.to_hex()})
-            _log(f"Co-signed & confirmed Receipt {seq_num} (hash={cp.receipt_v2_full_hash(rn_confirmed).hex()[:16]}...).")
-
-        # 8. Close lease on Jetson TA -> terminal receipt -> confirm TA IDLE
-        _log("Closing lease on Jetson TA ...")
-        close_reply = relay.call({"op": "close_job"})
-        term_hex = close_reply["terminal_receipt_hex"]
-        term = cp.ReceiptV2.from_hex(term_hex)
-        if not cp.verify_jetson_sig_v2(term, att.receipt_public_key):
-            raise RuntimeError("Terminal receipt TA signature invalid")
-        if close_reply["ta"]["state"] != "idle":
-            raise RuntimeError(f"TA did not return to idle after close_job: {close_reply['ta']}")
-        events.append({"job_id": job_id_hex, "event": "close_job", "receipt": term_hex})
-        _log(
-            f"Lease closed cleanly! Terminal receipt seq={term.sequence}, "
-            f"hash={cp.receipt_v2_full_hash(term).hex()[:16]}..., TA state={close_reply['ta']['state']}."
-        )
+        session = verified_lease(site, relay, os.urandom(32), args.scope_mask)
+        next(session)
+        if len(operations) == 2:
+            session.send("B")
+        bundle, events, challenge, att, agreement_hash, close_reply = session.send("close")
+        job_id_hex = bundle["lease_id"]
+        evidence_hex = bundle["platform_attestation_evidence_hex"]
+        signed_agreement = bytes.fromhex(bundle["prc_agreement"])
+        customer_xy = bytes.fromhex(bundle["client_pubkey"])
+        confirmed_receipts = [cp.ReceiptV2.from_hex(r) for r in bundle["receipts"]]
+        r0_hash = cp.receipt_v2_full_hash(confirmed_receipts[0])
+        term = cp.ReceiptV2.from_hex(bundle["terminal_receipt"])
 
         # 9. Persist real V1 artifacts and run Python + Node buyer-anchored verifiers
         jsonl_path = run_dir / f"{job_id_hex}.jsonl"

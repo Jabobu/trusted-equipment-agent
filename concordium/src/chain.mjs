@@ -1,7 +1,7 @@
 import { AccountAddress, BlockItemKind, TransactionHash, isSuccessTransaction } from '@concordium/web-sdk';
 import { getBlockHashInput } from '@concordium/web-sdk/grpc';
 import { AccountTransactionV0, AccountTransactionV1, Transaction } from '@concordium/web-sdk/transactions';
-import { authorizationHash, purchaseMemo, purchaseTerms } from './payment.mjs';
+import { authorizationHash, checkSessionAuthorization, purchaseMemo, purchaseTerms, sessionPurchaseTerms } from './payment.mjs';
 import { check, hashHex, sha256 } from './config.mjs';
 import { nodeClient } from './wallet-tools.mjs';
 
@@ -28,6 +28,8 @@ function sponsorSignature(item) {
     Object.fromEntries(Object.entries(keys.signatures).map(([index, sig]) => [index, hex(sig.value)]))]));
 }
 function matchesAuthorization(item, signed) {
+  const raw = item.blockItem.rawBlockItem;
+  if (raw && !sha256(raw).equals(item.hash.value)) return false;
   const sponsor = sponsorSignature(item);
   if (!sponsor) return false;
   const finalized = Transaction.finalize(signed);
@@ -49,12 +51,23 @@ function consumedNonce(item, sender, nonce) {
     BigInt(header.sequenceNumber.value) === nonce.value;
 }
 export async function verifyFinalized(record, transaction, node = nodeClient()) {
+  const fields = purchaseTerms(record.commitment.origin, record.leaseId, record.receiptHash, record.terms, record.purchaseId);
+  return verifyFinalizedFields(record, transaction, node, fields);
+}
+
+export function verifyFinalizedSession(record, transaction, node = nodeClient()) {
+  const { origin, robot_id, session_id, job_id, scope_mask, hold_expires_at } = record;
+  const fields = sessionPurchaseTerms(origin, robot_id, session_id, job_id, scope_mask, hold_expires_at, record.terms);
+  checkSessionAuthorization(record.payment, record.commitment, fields);
+  return verifyFinalizedFields(record, transaction, node, fields);
+}
+
+async function verifyFinalizedFields(record, transaction, node, fields) {
   const hash = hashHex(transaction);
   const signed = Transaction.signableFromJSON(record.payment.payload.signedTransaction);
   check(authorizationHash(signed) === record.txHash, 'Authorization digest mismatch');
   const status = await node.getBlockItemStatus(TransactionHash.fromHexString(hash));
   const s = status?.outcome?.summary;
-  const fields = purchaseTerms(record.commitment.origin, record.leaseId, record.receiptHash, record.terms, record.purchaseId);
   check(status?.status === 'finalized' && s?.type === 'accountTransaction' && isSuccessTransaction(s) &&
     s.transactionType === 'transferWithMemo' && txHex(s.hash) === hash && account(s.sender) === record.payer &&
     account(s.sponsor.sponsor) === fields.fee_payer && account(s.transfer.to) === fields.pay_to &&
@@ -88,7 +101,8 @@ export async function reconcileAuthorization(record, node = nodeClient()) {
     const status = await node.getBlockItemStatus(TransactionHash.fromHexString(transaction));
     if (status.status === 'finalized' && status.outcome.summary && !isSuccessTransaction(status.outcome.summary))
       return { status: 'unused' };
-    await verifyFinalized(record, transaction, node);
+    const verify = record.kind === 'robot_session' ? verifyFinalizedSession : verifyFinalized;
+    await verify(record, transaction, node);
     return { status: 'settled', transaction };
   }
   throw new Error('Finalized nonce-consuming block item unavailable');

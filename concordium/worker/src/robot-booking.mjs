@@ -1,0 +1,341 @@
+import { DurableObject } from 'cloudflare:workers';
+import { sessionPurchaseTerms, accountHex, checkSessionDigest } from './session-payment.mjs';
+import { NETWORK, DEFINITE_REFUSALS, HttpError, hexToBytes, bytesToHex, sha256Hex, timingSafeEqualHex,
+  verifySession, recoveryIdFromSession, encodeBase64Json, decodeBase64Json, isHashHex,
+  jsonResponse, readBoundedJson, verifySignedFields, expectedMemoHex,
+  reconcileProxyPayment, verifyFinalizedViaWalletProxy, explorerUrl } from './worker-payment.mjs';
+
+const IDLE_TTL = 10 * 60_000;
+const MAX_SNAPSHOT = 256 * 1024;
+const fail = (error, status = 409) => ({ error, status });
+const publicSession = ({ command, fingerprint, candidate, candidate_tx_hash, tx_nonce, tx_expiry, commitment, expected_memo, last_result, ...session }) => session;
+
+function queue(s, type, move, key) {
+  const command_id = crypto.randomUUID();
+  s.command = { command_id, type, move, session_id: s.session_id, job_id: s.job_id,
+    scope_mask: s.scope_mask, fields: s.fields, transaction: s.transaction, payer: s.payer };
+  if (type === 'close') {
+    s.booking_state = 'CLOSING';
+  } else {
+    s.motion_state = 'executing';
+    s.moves.push({ move, op: move === 'A' ? 0 : 1, idempotency_key: key, command_id, state: 'queued' });
+  }
+}
+
+export class RobotBookingDO extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, active INTEGER, data TEXT NOT NULL)');
+    this.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS single_active ON sessions(active) WHERE active = 1');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS rig (id INTEGER PRIMARY KEY, heartbeat INTEGER, ready INTEGER, ta TEXT)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS move_keys (session_id TEXT, key TEXT, move TEXT, PRIMARY KEY(session_id,key))');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY, stamp INTEGER, jpeg BLOB)');
+  }
+
+  save(s) {
+    const active = Number(!['AVAILABLE','EXPIRED'].includes(s.booking_state));
+    this.sql.exec('INSERT INTO sessions VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET active=excluded.active,data=excluded.data',
+      s.session_id, active, JSON.stringify(s));
+  }
+
+  // Each invocation is synchronous, including expiry, state checks and command creation.
+  transition(action, input = {}) {
+    return this.ctx.storage.transactionSync(() => this.applyAction(action, input));
+  }
+
+  applyAction(action, input) {
+    const now = Date.now();
+    const row = this.sql.exec('SELECT data FROM sessions WHERE active=1').toArray()[0];
+    let current = row && JSON.parse(row.data);
+    if (current?.payment_state === 'unpaid' && now > current.hold_expires_at) {
+      current.booking_state = 'EXPIRED';
+      this.save(current);
+      current = null;
+    }
+    if (current?.booking_state === 'IN_USE' && current.motion_state === 'waiting_for_buyer' &&
+        now - current.last_activity >= IDLE_TTL) {
+      queue(current, 'close');
+      this.save(current);
+    }
+    const id = input.session_id;
+    if (action === 'poll') this.sql.exec('INSERT OR REPLACE INTO rig VALUES (1, ?, ?, ?)',
+      now, Number(input.controller_ready === true), input.ta_state);
+    const rig = this.sql.exec('SELECT * FROM rig WHERE id=1').toArray()[0];
+    const online = !!rig?.ready && now - rig.heartbeat <= 35000;
+    const booking_state = current?.booking_state ?? 'AVAILABLE';
+    if (action === 'settling') return current?.payment_state === 'settling' ? current : null;
+    if (action === 'status') {
+      const recent = this.sql.exec("SELECT data FROM sessions WHERE active=0 AND json_extract(data,'$.booking_state')='AVAILABLE' AND json_extract(data,'$.payment_state')='settled' ORDER BY rowid DESC LIMIT 8");
+      return { booking_state, rig_online: online, ta_state: rig?.ta ?? 'unknown', last_heartbeat_at: rig?.heartbeat ?? null,
+        controller_ready: !!rig?.ready, rig_label: online ? 'Online' : current ? 'Offline · Session still held' : 'Offline',
+        active_session: current ? publicSession(current) : null,
+        snapshot_at: this.sql.exec('SELECT stamp FROM snapshot').toArray()[0]?.stamp ?? null,
+        recent_sessions: recent.toArray().map(r => {
+          const { session_id, job_id, scope_mask, transaction, motion_state, attestation_hash, terminal_receipt_hash } = JSON.parse(r.data);
+          return { session_id, job_id, scope_mask, transaction, motion_state, attestation_hash, terminal_receipt_hash };
+        }) };
+    }
+    if (action === 'poll') return { ok: true, booking_state, next_poll_ms: current ? 2000 : 12000, command: current?.command ?? null };
+    const found = id && this.sql.exec('SELECT data FROM sessions WHERE id=?', id).toArray()[0];
+    const s = found && JSON.parse(found.data);
+    if (action === 'reserve') {
+      if (current || s) return fail('Session already reserved');
+      if (!online || rig.ta !== 'idle') return fail('Rig unavailable', 503);
+      const [{ count }] = this.sql.exec(
+        "SELECT count(*) AS count FROM sessions WHERE active=0 AND json_extract(data,'$.booking_state')='EXPIRED' AND json_extract(data,'$.hold_expires_at')>?",
+        now - 300000).toArray();
+      if (count >= 2) return fail('Cooldown after repeated unpaid holds', 429);
+      this.save({ ...input, booking_state: 'RESERVED', payment_state: 'unpaid', motion_state: 'idle', moves: [] });
+      return { ok: true };
+    }
+    if (!s) return fail('Unknown session', 404);
+    if (action === 'detail') return publicSession(s);
+    if (action === 'claim') {
+      if (s.booking_state === 'EXPIRED') return fail('Hold expired');
+      if (s.booking_state !== 'RESERVED' || s.payment_state !== 'unpaid') return { claimed: false };
+      if (!online || rig.ta !== 'idle') return fail('Rig unavailable', 503);
+      if (Number(input.tx_expiry) * 1000 <= now || Number(input.tx_expiry) > Math.floor(now / 1000) + s.accepts[0].maxTimeoutSeconds)
+        return fail('Invalid transaction expiry', 402);
+      Object.assign(s, input, { payment_state: 'settling', candidate_tx_hash: null });
+    } else if (['candidate','refused','finalize','unused','restore_claim'].includes(action)) {
+      if (s.payment_state === 'settled' && action === 'finalize') return publicSession(s);
+      if (s.payment_state !== 'settling' || s.fingerprint !== input.fingerprint) return fail('Settlement changed');
+      if (action === 'restore_claim' && s.tx_nonce == null) Object.assign(s, input);
+      if (action === 'candidate') s.candidate_tx_hash = input.transaction;
+      if (action === 'refused') {
+        s.payment_state = 'unpaid';
+        delete s.candidate;
+        delete s.candidate_tx_hash;
+      }
+      if (action === 'unused') {
+        if ((s.candidate_tx_hash ?? s.candidate) !== input.candidate) return fail('Settlement changed');
+        Object.assign(s, { payment_state: 'unused', booking_state: 'AVAILABLE' });
+      }
+      if (action === 'finalize') {
+        Object.assign(s, { payment_state: 'settled', transaction: input.transaction, explorer_url: explorerUrl(input.transaction),
+          booking_state: 'IN_USE' });
+        queue(s, 'open_and_move', 'A', null);
+      }
+    } else if (action === 'payment') {
+      return { ...publicSession(s), candidate: s.candidate_tx_hash ?? s.candidate, fingerprint: s.fingerprint, tx_nonce: s.tx_nonce };
+    } else if (action === 'move') {
+      const prior = this.sql.exec('SELECT move FROM move_keys WHERE session_id=? AND key=?', id, input.key).toArray()[0];
+      const existing = s.moves.find(m => m.move === (prior?.move ?? input.move));
+      if (existing) {
+        if (!prior) this.sql.exec('INSERT INTO move_keys VALUES (?, ?, ?)', id, input.key, existing.move);
+        return { idempotentReplay: true, move: existing };
+      }
+      if (s.booking_state !== 'IN_USE' || s.command) return fail('Session is busy');
+      if (input.move === 'B' && !(s.scope_mask & 2)) return fail('Outside session scope', 403);
+      this.sql.exec('INSERT INTO move_keys VALUES (?, ?, ?)', id, input.key, input.move);
+      queue(s, 'move', input.move, input.key);
+      this.save(s);
+      return { idempotentReplay: false, move: s.moves.at(-1) };
+    } else if (action === 'close') {
+      if (['AVAILABLE','CLOSING'].includes(s.booking_state)) return publicSession(s);
+      if (s.booking_state !== 'IN_USE') return fail('Session is busy');
+      if (s.command) s.booking_state = 'CLOSING';
+      else queue(s, 'close');
+    } else if (action === 'result') {
+      if (s.last_result && s.last_result === input.command_id) return { ok: true };
+      if (!s.command || s.command.command_id !== input.command_id) return fail('Command mismatch');
+      if (input.bundle?.lease_id !== s.job_id || (s.bundle && !s.bundle.receipts.every((r,i) => input.bundle.receipts[i] === r))) {
+        return fail('Evidence differs from session');
+      }
+      if (s.command.type === 'close') {
+        if (input.ta_state !== 'idle' || !input.bundle?.terminal_receipt) return fail('Close requires terminal receipt and idle TA');
+        s.booking_state = 'AVAILABLE';
+        s.motion_state = 'idle';
+        this.sql.exec("UPDATE rig SET ta='idle',ready=0 WHERE id=1");
+      } else {
+        if (input.bundle?.receipts?.length !== (s.command.move === 'A' ? 2 : 3) ||
+            input.verdict !== 'CONFORMANT') return fail('Missing confirmed move evidence');
+        Object.assign(s.moves.at(-1), { state: 'completed', verdict: input.verdict, receipt_hash: input.receipt_hash });
+        s.motion_state = 'waiting_for_buyer';
+      }
+      Object.assign(s, { bundle: input.bundle, attestation_hash: input.attestation_hash,
+        receipt_hashes: input.receipt_hashes, terminal_receipt_hash: input.terminal_receipt_hash,
+        last_result: input.command_id, last_activity: now, command: null });
+      if (s.booking_state === 'CLOSING') queue(s, 'close');
+    } else return fail('Unknown action', 404);
+    this.save(s);
+    if (action === 'result') return { ok: true };
+    return action === 'claim' ? { claimed: true } : publicSession(s);
+  }
+
+  putSnapshot(jpeg) {
+    this.sql.exec('INSERT OR REPLACE INTO snapshot VALUES(1, ?, ?)', Date.now(), jpeg);
+  }
+  getSnapshot() { return this.sql.exec('SELECT * FROM snapshot').toArray()[0] ?? null; }
+}
+
+function checked(result) {
+  if (result.error) throw new HttpError(result.error, result.status);
+  return result;
+}
+
+async function pay(request, env, stub, session_id, fetchImpl) {
+  const run = async (action, data) => checked(await stub.transition(action, { session_id, ...data }));
+  const s = await run('payment');
+  if (s.payment_state === 'unused') return jsonResponse(200, { session_id, payment_state: 'unused' });
+  if (s.payment_state === 'settled') return jsonResponse(200, await run('detail'));
+  if (s.booking_state !== 'RESERVED') throw new HttpError('Hold expired', 409);
+  const payment = decodeBase64Json(request.headers.get('payment-signature'));
+  const commitment = decodeBase64Json(request.headers.get('x-purchase-commitment'));
+  const terms = s.accepts[0];
+  const { payer } = await verifySignedFields(payment, commitment, s.fields, terms, s.resource.url);
+  await checkSessionDigest(payment.payload.signedTransaction, commitment.tx_hash);
+  const fingerprint = commitment.tx_hash;
+  const { nonce, expiry } = payment.payload.signedTransaction.header;
+  const authorization = { payer, fingerprint, commitment, tx_nonce: String(nonce), tx_expiry: Number(expiry),
+    expected_memo: await expectedMemoHex(s.fields) };
+  const pending = () => jsonResponse(202, { payment_state: 'settling', session_id });
+  const facilitator = async path => {
+    const res = await fetchImpl(new URL(path, env.FACILITATOR_URL || 'https://ccd-facilitator.fizzl.eu'), {
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(75000), headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ x402Version: 2, paymentPayload: payment, paymentRequirements: terms }) });
+    if (res.status >= 300 && res.status < 400) throw new HttpError('Unexpected facilitator redirect', 502);
+    return { ok: res.ok, status: res.status, body: await readBoundedJson(res) };
+  };
+  let transaction = s.candidate;
+  if (s.payment_state === 'unpaid') {
+    const verify = await facilitator('/verify');
+    if (!verify.ok || verify.body.isValid !== true || verify.body.payer !== payer) throw new HttpError('Payment verification failed', 402);
+    if (!(await run('claim', authorization)).claimed) return pending();
+    const settle = await facilitator('/settle').catch(() => null);
+    if (!settle) return pending();
+    transaction = settle.body.transaction;
+    if (!settle.ok || settle.body.success !== true || settle.body.network !== NETWORK ||
+        settle.body.payer !== payer || !isHashHex(transaction)) {
+      if (!transaction && ((settle.body.success === false && DEFINITE_REFUSALS.has(settle.body.errorReason)) ||
+          (settle.status === 429 && settle.body.errorReason === 'rate_limited'))) {
+        await run('refused', { fingerprint });
+        throw new HttpError('Settlement refused', 402);
+      }
+      if (isHashHex(transaction)) await run('candidate', { fingerprint, transaction });
+      return pending();
+    }
+    await run('candidate', { fingerprint, transaction });
+  } else if (fingerprint !== s.fingerprint) throw new HttpError('Authorization changed', 409);
+  else if (s.tx_nonce == null) await run('restore_claim', authorization);
+  const recovered = request.headers.get('x-purchase-tx');
+  if (!transaction && recovered && isHashHex(recovered)) transaction = recovered.toLowerCase();
+  if (!transaction) return pending();
+  const verified = await verifyFinalizedViaWalletProxy(env.WALLET_PROXY_URL || 'https://wallet-proxy.testnet.concordium.com',
+    transaction, { payer, payTo: terms.payTo, feePayer: terms.extra.feePayer, amount: terms.amount,
+      memo: authorization.expected_memo }, fetchImpl).catch(() => false);
+  if (!verified) return pending();
+  console.log(JSON.stringify({ event: 'robot_session_paid', session_id, transaction }));
+  return jsonResponse(200, await run('finalize', { fingerprint, transaction }));
+}
+
+async function readInput(request) {
+  try {
+    const data = request.body ? await readBoundedJson(request, 32768) : {};
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+    return data;
+  }
+  catch { throw new HttpError('Invalid or oversized JSON', 400); }
+}
+
+async function snapshotBytes(request) {
+  if (request.headers.get('content-type') !== 'image/jpeg') throw new HttpError('Expected image/jpeg', 415);
+  let size = 0;
+  const bytes = new Uint8Array(MAX_SNAPSHOT);
+  const reader = request.body?.getReader();
+  if (!reader) throw new HttpError('Empty JPEG');
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (size + value.length > bytes.length) { await reader.cancel(); throw new HttpError('Snapshot too large', 413); }
+    bytes.set(value, size);
+    size += value.length;
+  }
+  if (bytes[0] !== 255 || bytes[1] !== 216 || bytes[size-2] !== 255 || bytes[size-1] !== 217) throw new HttpError('Invalid JPEG');
+  return bytes.slice(0, size).buffer;
+}
+
+export async function handleRobotRoutes(request, env, { fetchImpl = fetch } = {}) {
+  const url = new URL(request.url);
+  const match = /^\/(internal|v1)\/robots\/([\w-]{1,64})\/(.+)$/.exec(url.pathname);
+  if (!match) throw new HttpError('Unknown robot route', 404);
+  const [, prefix, robot_id, path] = match;
+  const stub = env.ROBOT_BOOKING.getByName(robot_id);
+  const run = async (action, data) => {
+    if (['status', 'detail', 'poll', 'reserve'].includes(action)) {
+      const hold = await stub.transition('settling');
+      if (hold) {
+        const outcome = await reconcileProxyPayment(env.WALLET_PROXY_URL || 'https://wallet-proxy.testnet.concordium.com',
+          hold, fetchImpl).catch(() => null);
+        if (outcome) await stub.transition(outcome.unused ? 'unused' : 'finalize', {
+          session_id: hold.session_id, fingerprint: hold.fingerprint, candidate: hold.candidate_tx_hash ?? hold.candidate,
+          transaction: outcome.transaction });
+      }
+    }
+    return checked(await stub.transition(action, data));
+  };
+  if (prefix === 'internal') {
+    if (!env.RELAY_TOKEN || !await timingSafeEqualHex(request.headers.get('authorization'), 'Bearer ' + env.RELAY_TOKEN))
+      throw new HttpError('Relay authentication required', 403);
+    if (path === 'snapshot' && request.method === 'PUT') {
+      await stub.putSnapshot(await snapshotBytes(request));
+      return jsonResponse(200, { ok: true });
+    }
+    if (request.method === 'POST' && ['poll','result'].includes(path)) {
+      const data = await readInput(request);
+      if (!['idle','active','unknown'].includes(data.ta_state)) throw new HttpError('Invalid TA state');
+      if (path === 'result') {
+        const b = data.bundle;
+        if (!isHashHex(data.session_id) || !b || !/^[a-f0-9]{884}$/.test(b.platform_attestation_evidence_hex) ||
+            !Array.isArray(b.receipts) || !b.receipts.length || b.receipts.length > 3 ||
+            ![...b.receipts, ...(b.terminal_receipt ? [b.terminal_receipt] : [])].every(r => /^[a-f0-9]{668}$/.test(r))) throw new HttpError('Invalid evidence');
+        const hash = hex => sha256Hex(hexToBytes(hex));
+        data.receipt_hashes = await Promise.all(b.receipts.map(hash));
+        data.receipt_hash = data.receipt_hashes.at(-1);
+        data.terminal_receipt_hash = b.terminal_receipt ? await hash(b.terminal_receipt) : null;
+        data.attestation_hash = await hash(b.platform_attestation_evidence_hex);
+      }
+      return jsonResponse(200, await run(path, data));
+    }
+  } else {
+    if (request.method === 'GET' && path === 'status') return jsonResponse(200, await run('status'));
+    if (request.method === 'GET' && path === 'snapshot.jpg') {
+      const image = await stub.getSnapshot();
+      if (!image) throw new HttpError('No snapshot', 404);
+      return new Response(image.jpeg, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'no-store',
+        'last-modified': new Date(image.stamp).toUTCString() } });
+    }
+    const secret = request.headers.get('x-session-secret');
+    if (path === 'sessions' && request.method === 'POST') {
+      const session_id = await recoveryIdFromSession(secret);
+      const { scope_mask = 3 } = await readInput(request);
+      if (![1,3].includes(scope_mask)) throw new HttpError('Invalid scope');
+      const tampered = url.searchParams.get('tamper_payto');
+      if (tampered !== null) await accountHex(tampered);
+      const terms = { scheme: 'exact', network: NETWORK, asset: 'CCD', amount: String(env.PRICE_MICRO_CCD || 10000),
+        payTo: tampered ?? env.PAY_TO, maxTimeoutSeconds: 120, extra: { feePayer: env.FEE_PAYER } };
+      const job_id = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+      const hold_expires_at = Date.now() + 120000;
+      const fields = sessionPurchaseTerms(url.origin, robot_id, session_id, job_id, scope_mask, hold_expires_at, terms);
+      const resource = { url: url.origin + url.pathname + '/' + session_id + '/pay', description: 'Exclusive robot session', mimeType: 'application/json' };
+      const quote = { x402Version: 2, robot_id, session_id, job_id, scope_mask, hold_expires_at, resource, accepts: [terms] };
+      if (tampered === null) await run('reserve', { ...quote, fields });
+      return jsonResponse(402, quote, { 'PAYMENT-REQUIRED': encodeBase64Json(quote) });
+    }
+    const session = /^sessions\/([a-f0-9]{64})(?:\/(pay|moves|close))?$/.exec(path);
+    if (session) {
+      const [, session_id, action] = session;
+      if (!action && request.method === 'GET') return jsonResponse(200, await run('detail', { session_id }));
+      if (action && request.method === 'POST') {
+        await verifySession(secret, session_id);
+        if (action === 'pay') return pay(request, env, stub, session_id, fetchImpl);
+        if (action === 'close') return jsonResponse(200, await run('close', { session_id }));
+        const { move, idempotency_key: key } = await readInput(request);
+        if (!['A','B'].includes(move) || typeof key !== 'string' || !key.length || key.length > 128) throw new HttpError('Invalid move request');
+        return jsonResponse(200, await run('move', { session_id, move, key }));
+      }
+    }
+  }
+  throw new HttpError('Unknown robot route', 404);
+}

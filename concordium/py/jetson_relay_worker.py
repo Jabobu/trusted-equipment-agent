@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import traceback
 from pathlib import Path
 
@@ -42,6 +43,7 @@ def _ta_state(tee_helper_bin: str) -> dict:
             "state": "idle",
             "job_id": job_id,
             "sequence": seq,
+            "receipt": raw_hex,
             "detail": f"last lease closed at terminal seq {seq}",
         }
     return {
@@ -50,6 +52,22 @@ def _ta_state(tee_helper_bin: str) -> dict:
         "sequence": seq,
         "receipt": raw_hex,
     }
+
+
+def _status(tee_helper, prc_helper):
+    ta = _ta_state(tee_helper)
+    if ta["state"] == "active":
+        # getstate can still show the previous confirmed receipt after authorize.
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "pending"
+            result = subprocess.run([prc_helper, "pending", str(out)], capture_output=True, timeout=45)
+            if result.returncode == 0 and out.stat().st_size == 200:
+                ta["pending"] = True
+            elif result.returncode and b"command 0xffff0007 origin " in result.stderr:
+                ta["pending"] = False
+            else:
+                raise RuntimeError("Could not establish protected TA pending state")
+    return ta
 
 
 def _emit(payload: dict) -> None:
@@ -99,7 +117,7 @@ def main() -> int:
                 req = json.loads(line)
                 op = req.get("op")
                 if op == "status":
-                    _emit({"ok": True, "ta": _ta_state(args.tee_helper)})
+                    _emit({"ok": True, "ta": _status(args.tee_helper, args.prc_helper)})
                 elif op == "get_pubkey":
                     _emit({"ok": True, "pubkey_hex": tee.get_pubkey()})
                 elif op == "attest":

@@ -42,3 +42,21 @@ export function checkAuthorization(payment, commitment, fields) {
     signed.payload.memo.data.equals(purchaseMemo(fields).data), 'Purchase commitment mismatch');
   return signed;
 }
+
+export { sessionPurchaseTerms } from '../worker/src/session-payment.mjs';
+function requireSessionFields(fields) {
+  check(fields.kind === 'robot_session' && fields.v === 1 && fields.network === NETWORK &&
+    hashHex(fields.session_id) === fields.session_id && hashHex(fields.job_id) === fields.job_id &&
+    [1, 3].includes(fields.scope_mask) && Number.isSafeInteger(fields.hold_expires_at),
+    'Invalid robot session commitment');
+}
+
+export function signSessionPurchase(wallet, nonce, fields, terms, resource) {
+  requireSessionFields(fields);
+  return signPurchase(wallet, nonce, fields, terms, resource);
+}
+
+export function checkSessionAuthorization(payment, commitment, fields) {
+  requireSessionFields(fields);
+  return checkAuthorization(payment, commitment, fields);
+}

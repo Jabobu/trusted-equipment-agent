@@ -1,0 +1,15 @@
+{
+  "name": "trusted-equipment-agent",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-12-02",
+  "keep_vars": true,
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "durable_objects": { "bindings": [
+    { "name": "PURCHASE_LEDGER", "class_name": "PurchaseLedgerDO" },
+    { "name": "ROBOT_BOOKING", "class_name": "RobotBookingDO" }
+  ] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PurchaseLedgerDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["RobotBookingDO"] }
+  ]
+}

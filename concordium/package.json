@@ -12,12 +12,17 @@
     "wallet:check": "node src/wallet-tools.mjs check",
     "agent:register": "node src/register-agent.mjs",
     "server": "node src/report-server.mjs",
-    "customer": "node src/customer-agent.mjs"
+    "customer": "node src/customer-agent.mjs",
+    "session": "node src/session-client.mjs",
+    "relay": "python3 py/lab_relay.py"
   },
   "dependencies": {
     "@concordium/web-sdk": "12.1.0",
     "@grpc/grpc-js": "1.14.7",
     "@x402/concordium": "2.33.0",
     "@x402/fetch": "2.33.0"
+  },
+  "devDependencies": {
+    "workerd": "1.20261201.1"
   }
 }

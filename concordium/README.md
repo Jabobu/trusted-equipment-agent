@@ -4,7 +4,7 @@ A customer buys the evidence for one equipment lease at a quoted receipt hash. T
 
 ## Run the checks
 
-Use Node 22 or newer, Linux util-linux `flock`, and Python with the repository's pinned `ecdsa` dependency. From the repository root run these commands. Set `V1_PYTHON` to the path of the Python environment containing `ecdsa` when it is outside the default Python environment. The suite requires two-way interoperability.
+Use Node 22 or newer, Linux util-linux `flock`, and Python with the repository's pinned `ecdsa` and `cryptography` dependencies. From the repository root run these commands. Set `V1_PYTHON` to the path of the Python environment containing both packages when it is outside the default Python environment. The suite requires two-way interoperability.
 
 ```sh
 npm --prefix concordium ci
@@ -89,3 +89,43 @@ The buyer saves its authorization and private recovery session in `DATA_DIR/cust
 The provider stores reservations in `DATA_DIR/purchases.json`. Its short-lived kernel locks release on process exit. Definite facilitator refusals free the reservation. Unknown settlement outcomes retain the authorization and any candidate hash. Authenticated recovery checks the candidate or locates the finalized block that consumed the payer nonce. The buyer independently checks finalized history before replacing a disclosed authorization. Keep both ledgers on persistent local storage. [Payment and dispute recovery](../docs/CONCORDIUM_GO_LIVE_PLAN.md)
 
 For a settled purchase created before memo commitments, the buyer recognizes its existing transaction summary and signs a one-use recovery challenge with the original payer account. The recovered report is saved as `DATA_DIR/customer/legacy-<tx>.json`. Its settlement status is `SETTLEMENT_UNVERIFIED` because the original transfer lacks a signed report commitment.
+
+## Paid robot sessions
+
+Run the Worker from `concordium/worker` with the SQLite bindings and migrations in
+`wrangler.jsonc`. Configure `PAY_TO`, `FEE_PAYER`, `BADGE_TOKEN_ADDRESS` and
+the `RELAY_TOKEN` Worker secret. The dashboard is at `/`. The live booking
+and rig status are available at `/v1/robots/cell-1/status`.
+
+On the lab workstation, activate the Step 1 Python environment and export
+`SERVER_URL` (the HTTPS Worker origin), `PAY_TO`, `FEE_PAYER`, and the same
+`RELAY_TOKEN`. Run `python py/lab_relay.py` from `concordium/`. The relay uses
+the Step 1 site configuration, Jetson SSH connection and headless controller.
+The relay checks the testnet wallet proxy independently. Its mode-0600
+`data/relay/cell-1/commands.sqlite` contains the lease signing key, confirmed
+receipts, pending command and results awaiting delivery. On restart it checks
+the job and receipt against the TA. A confirmed session can continue with its
+original controller. An uncertain dispatch stays blocked for inspection. The
+relay delivers the terminal receipt before replacing the controller. A fresh
+ready heartbeat enables the next reservation.
+
+In the buyer environment, set the registered Worker origin, badge and wallet
+as for the report buyer. Run these commands from `concordium/` with Node 24.
+
+```sh
+npm run session -- status
+npm run session -- rent --scope 3 --wait
+npm run session -- move --session SESSION_ID --move B
+npm run session -- close --session SESSION_ID
+npm run session -- refuse-demo --tamper-payto OTHER_TESTNET_ADDRESS
+```
+
+The CLI writes the secret and signed authorization to a private file under
+`DATA_DIR/sessions` before submitting payment. Resume an interrupted rent with
+`npm run session -- rent --session SESSION_ID`. Supply `BUYER_ANCHORS_FILE` to
+require a complete set of buyer anchors. The `--require-anchors` flag also
+requires those pins. Move and close verdicts report either `buyer_anchored` or
+`self_consistent_only`. An expired authorization that the buyer confirms unused
+is journaled as `unused`.
+The unpaid reservation lasts two minutes. A paid session requests close after
+ten minutes waiting for buyer input. The relay must still confirm an idle TA.

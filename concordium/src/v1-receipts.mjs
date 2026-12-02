@@ -102,12 +102,21 @@ export function parsePlatformAttestationV1(input) {
     tee_runtime_measurement: part(276, 308), attestation_public_key, signature: part(378),
     transcript: part(0, 308) };
 }
+export function verifySessionAgreement(bundle, jobId, scopeMask) {
+  const agreement = bytes(bundle.prc_agreement, 216);
+  const customer = bytes(bundle.client_pubkey, 64);
+  const domain = Buffer.from('PRC-LEASE-AGREEMENT-V1\0');
+  return agreement.subarray(0, 23).equals(domain) && agreement.subarray(23, 55).equals(bytes(jobId, 32)) &&
+    agreement.subarray(55, 119).equals(customer) && agreement[151] === scopeMask &&
+    signatureValid(agreement.subarray(0, 152), agreement.subarray(152), publicKey(customer));
+}
+
 function keypair() {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const { x, y } = publicKey.export({ format: 'jwk' });
   return { key: privateKey, xy: Buffer.concat([Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]) };
 }
-export function createSyntheticV1Bundle({ leaseIdHex = randomBytes(32).toString('hex'), scopeMask = 3 } = {}) {
+export function createSyntheticV1Bundle({ leaseIdHex = randomBytes(32).toString('hex'), scopeMask = 3, includeMoveB = false, closed = false, includeAgreement = false } = {}) {
   const job = bytes(leaseIdHex, 32);
   check([1, 2, 3].includes(scopeMask), 'Invalid fixture scope mask');
   const ta = keypair(), att = keypair(), customer = keypair();
@@ -115,25 +124,38 @@ export function createSyntheticV1Bundle({ leaseIdHex = randomBytes(32).toString(
     randomBytes(64), keyId(att.xy), ta.xy, UUID, randomBytes(96)]);
   const evidence = Buffer.concat([transcript, ALGORITHM_KEY_LENGTH, att.xy, Buffer.from([0, 64]), lowSign(transcript, att.key)]);
   const receipts = [];
+  const agreement = Buffer.concat([Buffer.from('PRC-LEASE-AGREEMENT-V1\0'), job, customer.xy, randomBytes(32), Buffer.from([scopeMask])]);
   let previous = ZERO;
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < (includeMoveB ? 3 : 2); i++) {
     const raw = Buffer.alloc(RECEIPT_V2_SIZE);
     job.copy(raw);
     raw.writeUInt32LE(i, 32);
     previous.copy(raw, 36);
     const command = i === 0 ? Buffer.concat([job, customer.xy]) : Buffer.from([scopeMask, i]);
     sha256(command).copy(raw, 68);
-    randomBytes(32).copy(raw, 101);
-    raw[133] = Number(i === 1);
+    (i === 0 ? sha256(agreement) : randomBytes(32)).copy(raw, 101);
+    raw[133] = Number(i > 0);
     raw.writeBigUInt64LE(BigInt(Date.now()), 134);
     RECEIPT_V2_DOMAIN.copy(raw, 142);
-    previous.copy(raw, 174);
+    if (i) receiptV2FullHash(receipts[0]).copy(raw, 174);
     lowSign(raw.subarray(0, 206), ta.key).copy(raw, 206);
     lowSign(raw, customer.key).copy(raw, 270);
     previous = sha256(raw);
     receipts.push(raw.toString('hex'));
   }
-  return { source: 'synthetic_v1_fixture', lease_id: job.toString('hex'), scope_mask: scopeMask,
+  let terminal;
+  if (closed) {
+    const raw = Buffer.alloc(RECEIPT_V2_SIZE);
+    job.copy(raw);
+    raw.writeUInt32LE(receipts.length, 32);
+    previous.copy(raw, 36);
+    RECEIPT_V2_DOMAIN.copy(raw, 142);
+    receiptV2FullHash(receipts[0]).copy(raw, 174);
+    lowSign(raw.subarray(0, 206), ta.key).copy(raw, 206);
+    terminal = raw.toString('hex');
+  }
+  return { ...(closed && { terminal_receipt: terminal }),
+    ...(includeAgreement && { prc_agreement: Buffer.concat([agreement, lowSign(agreement, customer.key)]).toString('hex') }), source: 'synthetic_v1_fixture', lease_id: job.toString('hex'), scope_mask: scopeMask,
     platform_attestation_evidence_hex: evidence.toString('hex'), client_pubkey: customer.xy.toString('hex'), receipts };
 }
 const publicReceipt = raw => typeof raw === 'string' && raw.length === 668 && /^[a-f0-9]+$/.test(raw);
