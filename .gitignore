@@ -74,3 +74,9 @@ SKILL.md
 .env
 .env.*
 !.env.example
+
+# Concordium hackathon runtime state and exported wallets
+concordium/.secrets/
+concordium/data/
+*.export
+
