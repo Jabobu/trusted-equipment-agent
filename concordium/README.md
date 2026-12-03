@@ -102,10 +102,11 @@ and live booking/rig status is at `/v1/robots/cell-1/status`.
 | Resource | Live Testnet Value |
 | --- | --- |
 | Dashboard & API | https://trusted-equipment-agent.jabobu.workers.dev/ |
-| Pinned Agent Card | https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json (`d239d3d0...`) |
+| Buyer Guide (Markdown) | https://trusted-equipment-agent.jabobu.workers.dev/agent-guide.md |
+| Pinned Agent Card | https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json (`7fda7201...`) |
 | Verified Badge (`#1655`, `VALID`) | https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ |
 | CIS-8004 Mint Tx (`12802,0`) | https://ccdexplorer.io/testnet/transaction/b878776ea9953f734f4fbad7f19c8062342c486705e753576de579a3234cb07a |
-| CIS-8004 Card Pin Tx (`setAgentURI`) | https://ccdexplorer.io/testnet/transaction/2277d6248b901f3e7815bf96a845413cf0a019aa61881d3d5178ed4f371aa93f |
+| CIS-8004 Card Pin Tx (`setAgentURI`) | https://ccdexplorer.io/testnet/transaction/d1e79f1368f563287a6f8c14f3c1f1df4dc1b259ed87b150a5db9ff6c850516a |
 | Live Paid Visual Session Tx (A + B + Close) | https://ccdexplorer.io/testnet/transaction/a058fbd187cf98bac81a1ca1f89d55411bb35eaae8059409fb3f8c9094effda7 |
 | Live Paid Execution Report Tx | https://ccdexplorer.io/testnet/transaction/5cfba96291fd45022956b3f9b34aeb70bec8c1467aa7b0e4a16bd0555d2563f1 |
 
@@ -129,6 +130,9 @@ On the lab workstation, activate the Step 1 Python environment and export
   `data/relay/cell-1/commands.sqlite` stores the lease signing key, confirmed receipts,
   pending command, snapshot sequence, and results awaiting delivery. On restart it reconciles
   against the Jetson TA before accepting new work.
+- **24/7 operation (`systemd --user`):** See [`systemd/trusted-equipment-relay.service.example`](systemd/trusted-equipment-relay.service.example)
+  for a user service unit that keeps `lab_relay.py --controller-mode visual` running under
+  `graphical-session.target` with `Restart=on-failure` and a mode-0600 `.secrets/relay.env`.
 
 See [`DEMO_SCRIPT.md`](DEMO_SCRIPT.md) for the ≤3-minute live demo walkthrough.
 
