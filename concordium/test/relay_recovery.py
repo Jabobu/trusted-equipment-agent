@@ -1,5 +1,4 @@
 """Exercise relay restart boundaries with an in-process TA and synthetic controller evidence."""
-from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -8,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import random
+import shutil
+import subprocess
 import stat
 import sys
 import tempfile
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py"))
 import lab_relay
 import step1_proof_of_life as hw
 import visual_ros2_server as visual
+import window_preview as wp
 from protocol.prc.lease import parse_agreement
 
 
@@ -230,81 +232,179 @@ class RelayTest(unittest.TestCase):
         endpoint = "https://worker.test/internal/robots/cell-1"
         self.lab.state["snapshot_file"] = str(path)
         self.lab.checkpoint()
-        pool = self.stack.enter_context(ThreadPoolExecutor(max_workers=1))
-
-        def tick():
-            self.lab.sync_snapshot(endpoint, "token", pool)
-            if self.lab.snapshot_future is not None:
-                self.assertTrue(wait([self.lab.snapshot_future], timeout=2).done)
-
         def saved():
-            return self.db.execute("SELECT digest FROM snapshot_upload WHERE endpoint=?", (endpoint,)).fetchone()
+            with self.lab.db_lock:
+                return self.db.execute("SELECT digest FROM snapshot_upload WHERE endpoint=?", (endpoint,)).fetchone()
 
         with (patch.object(lab_relay.urllib.request, "build_opener") as build,
               patch.object(sys, "stderr", new_callable=StringIO) as log):
-            tick()  # Setup capture pending.
+            uploader = self.lab.start_uploader(endpoint, "token")
+            self.addCleanup(uploader.close)
+            self.lab.sync_snapshot()  # Setup capture pending.
             for invalid in (b"\xff\xd8\xff\xd9", JPEG[:-1], JPEG.replace(b"\xff\xc0\x00\x0b", b"\xff\xc0\xff\xff"),
                             JPEG.replace(b"\x08\x00\x01\x00\x01", b"\x08\x00\x00\x00\x01"),
                             JPEG.replace(b"\xff\xda", b"\xff\xfe"), JPEG + bytes(256 * 1024)):
                 path.write_bytes(invalid)
-                tick()
-                tick()  # Observe the failed future on the polling thread.
+                self.lab.sync_snapshot()
                 self.assertIn("ValueError", log.getvalue())
                 self.assertFalse(self.lab.fault)
             build.assert_not_called()
             path.write_bytes(JPEG)
-            build.return_value.open.side_effect = TimeoutError("Bearer secret")
-            tick()
-            tick()
-            self.assertIn("TimeoutError", log.getvalue())
-            self.assertNotIn("secret", log.getvalue())
-            self.assertIsNone(saved())
-            self.assertFalse(self.lab.fault)
-
-            started, release = Event(), Event()
+            retrying, release = Event(), Event()
             def slow_put(*args, **kwargs):
-                started.set()
+                if build.return_value.open.call_count == 1:
+                    raise TimeoutError("Bearer secret")
+                retrying.set()
                 self.assertTrue(release.wait(2))
                 return build.return_value.open.return_value
             build.return_value.open.side_effect = slow_put
-            self.lab.sync_snapshot(endpoint, "token", pool)
+            self.lab.sync_snapshot()
             try:
-                self.assertTrue(started.wait(2))
-                pending = self.lab.snapshot_future
-                self.lab.sync_snapshot(endpoint, "token", pool)
-                self.assertIs(self.lab.snapshot_future, pending)
+                self.assertTrue(retrying.wait(5))
+                self.assertIn("TimeoutError", log.getvalue())
+                self.assertNotIn("secret", log.getvalue())
+                self.assertIsNone(saved())
+                self.assertFalse(self.lab.fault)
+                self.lab.sync_snapshot()
             finally:
                 release.set()
-            pending.result(timeout=2)
-            self.assertIsNone(saved())
-            tick()
+            uploader.close()
             self.assertEqual(saved(), (sha256(JPEG).hexdigest(),))
-            self.lab = self.restart()
-            tick()
             self.assertEqual(build.return_value.open.call_count, 2)
+            seq = int(build.return_value.open.call_args.args[0].get_header("X-snapshot-seq"))
+            self.assertEqual(self.db.execute("SELECT seq FROM snapshot_sequence").fetchone(), (seq,))
+            self.lab = self.restart()
+            uploader = self.lab.start_uploader(endpoint, "token")
+            self.addCleanup(uploader.close)
+            self.lab.sync_snapshot()
             updated = JPEG[:2] + bytes.fromhex("fffe000361") + JPEG[2:]
             path.write_bytes(updated)
-            tick()
+            with patch.object(lab_relay.time, "time", return_value=1):
+                self.lab.sync_snapshot()
+                uploader.close()
+            self.assertEqual(int(build.return_value.open.call_args.args[0].get_header("X-snapshot-seq")), seq + 1)
+            self.assertEqual(build.return_value.open.call_count, 3)
             self.assertEqual(build.return_value.open.call_args.args[0].data, updated)
-            tick()
             self.assertEqual(saved(), (sha256(updated).hexdigest(),))
+
+    def test_preview_priority_and_single_flight(self):
+        path = self.folder / "latest.jpg"
+        started, release, newest = Event(), Event(), Event()
+        uploaded, metadata = [], []
+        def put(url, frame, token, *, seq, kind):
+            uploaded.append(frame)
+            metadata.append((seq, kind))
+            if frame == b"first":
+                started.set()
+                self.assertTrue(release.wait(2))
+            if frame == b"newest":
+                newest.set()
+
+        with patch.object(lab_relay, "put_snapshot", side_effect=put):
+            uploader = self.lab.start_uploader("endpoint", "token")
+            try:
+                uploader.start_preview()
+                uploader.submit_preview(b"first")
+                self.assertTrue(started.wait(2))
+                uploader.submit_preview(b"stale")
+                uploader.submit_preview(b"newest")
+                release.set()
+                self.assertTrue(newest.wait(2))
+
+                started.clear()
+                release.clear()
+                uploader.submit_preview(b"first")
+                self.assertTrue(started.wait(2))
+                uploader.submit_preview(b"queued")
+                uploader.stop_preview()
+                uploader.submit_preview(b"after stop")
+                self.assertIsNone(uploader.preview)
+                # Starting a new interval must not revive the previous slot.
+                uploader.start_preview()
+                path.write_bytes(JPEG)
+                uploader.submit_preview(b"superseded")
+                uploader.sync_checked(path)
+                uploader.submit_preview(b"late")
+                updated = JPEG[:2] + bytes.fromhex("fffe000361") + JPEG[2:]
+                path.write_bytes(updated)
+                uploader.sync_checked(path)
+                self.assertEqual(uploader.pending_checked, (sha256(updated).hexdigest(), updated))
+                self.assertEqual(uploaded, [b"first", b"newest", b"first"])
+            finally:
+                release.set()
+                uploader.close()
+        self.assertEqual(uploaded, [b"first", b"newest", b"first", updated])
+        seqs, kinds = zip(*metadata)
+        self.assertEqual(list(seqs), sorted(set(seqs)))
+        self.assertEqual(kinds, ("preview", "preview", "preview", "checked"))
+        self.assertEqual(uploader.last_checked_digest, sha256(updated).hexdigest())
+
+    def test_stop_preview_clears_slot_and_restores_identical_checked_image(self):
+        path = self.folder / "latest.jpg"
+        path.write_bytes(JPEG)
+        digest = sha256(JPEG).hexdigest()
+        self.db.execute("INSERT INTO snapshot_upload VALUES (?, ?)", ("endpoint", digest))
+        self.db.commit()
+        started, release = Event(), Event()
+        def put(url, frame, token, *, seq, kind):
+            if frame == b"first":
+                started.set()
+                self.assertTrue(release.wait(2))
+                raise TimeoutError("preview response lost")
+        with patch.object(lab_relay, "put_snapshot", side_effect=put) as puts:
+            uploader = self.lab.start_uploader("endpoint", "token")
+            try:
+                uploader.start_preview()
+                uploader.submit_preview(b"first")
+                self.assertTrue(started.wait(2))
+                self.assertIsNone(self.db.execute("SELECT digest FROM snapshot_upload").fetchone())
+                uploader.submit_preview(b"queued")
+                uploader.stop_preview()
+                uploader.submit_preview(b"late")
+                uploader.start_preview()
+                release.set()
+                uploader.stop_preview()
+                uploader.sync_checked(path)
+            finally:
+                release.set()
+                uploader.close()
+        preview, checked = puts.call_args_list
+        self.assertEqual((preview.args[1], preview.kwargs["kind"]), (b"first", "preview"))
+        self.assertEqual((checked.args[1], checked.kwargs["kind"]), (JPEG, "checked"))
+        self.assertGreater(checked.kwargs["seq"], preview.kwargs["seq"])
+
+    def test_visual_move_ignores_preview_failures(self):
+        self.lab.controller_mode = "visual"
+        self.lab.controller = Mock(pid=123)
+        self.lab.uploader = Mock()
+        with patch.object(lab_relay, "WindowPreview") as preview:
+            preview.return_value.start.side_effect = OSError
+            preview.return_value.stop.side_effect = RuntimeError
+            self.lab.execute(self.cmd)
+            self.lab.execute(dict(self.cmd, type="move", move="B", command_id="b"))
+            self.lab.execute(dict(self.cmd, type="close", move=None, command_id="c"))
+            self.assertEqual(preview.call_count, 2)
+            self.assertEqual(self.lab.uploader.stop_preview.call_count, 2)
+            self.assertEqual(self.ta.calls.count("dispatch"), 2)
+            self.assertEqual(self.ta.calls.count("confirm"), 3)
 
     def test_snapshot_put_contract(self):
         url = "https://worker.test/internal/robots/cell-1/snapshot"
         with patch.object(lab_relay.urllib.request, "build_opener") as build:
             for invalid in ("", "a b", "a\r\nb", "a\tb", "a\x00b", "a\x7fb", "é"):
                 with self.subTest(token=invalid), self.assertRaises(ValueError):
-                    lab_relay.put_snapshot(url, JPEG, invalid)
+                    lab_relay.put_snapshot(url, JPEG, invalid, seq=42, kind="preview")
                 with self.assertRaises(ValueError):
                     lab_relay.request_json(url, token=invalid)
             build.assert_not_called()
-            lab_relay.put_snapshot(url, JPEG, "secret")
+            lab_relay.put_snapshot(url, JPEG, "secret", seq=42, kind="preview")
             self.assertIsInstance(build.call_args.args[0], lab_relay.NoRedirect)
             req = build.return_value.open.call_args.args[0]
             self.assertEqual(build.return_value.open.call_args.kwargs, {"timeout": 10})
             self.assertEqual((req.get_method(), req.full_url, req.data), ("PUT", url, JPEG))
             self.assertEqual(dict(req.header_items()), {
                 "Authorization": "Bearer secret", "Content-type": "image/jpeg",
+                "X-snapshot-seq": "42", "X-snapshot-kind": "preview",
                 "User-agent": "trusted-equipment-agent-relay/1.0"})
 
     def test_poll_error_redacts_headers_and_keeps_http_status(self):
@@ -410,6 +510,125 @@ class RelayTest(unittest.TestCase):
                             FASTDDS_BUILTIN_TRANSPORTS="UDPv4", OMNICLIENT_HUB_MODE="disabled").items():
                         self.assertEqual(child[key], value)
                     self.assertNotIn("PRC_RUNTIME_IMAGE", child)
+
+
+class WindowPreviewTest(unittest.TestCase):
+    @staticmethod
+    def part(data):
+        return (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
+
+    def test_multipart_bounds_recovery_and_eof(self):
+        limit = len(JPEG)
+        class BoundedStream(BytesIO):
+            def read(stream, size):
+                self.assertLessEqual(size, limit)
+                self.assertGreater(size, 0)
+                return super(BoundedStream, stream).read(min(size, 7))
+            def readline(stream, size):
+                self.assertLessEqual(size, limit)
+                self.assertGreater(size, 0)
+                return super(BoundedStream, stream).readline(size)
+
+        oversized = JPEG + b"\r\n--frame-ish\r\n"
+        forged = b"--frame\r\nContent-Length: 9999999999999999999\r\n\r\nshort\r\n"
+        malformed = b"--frame\r\nContent-Length: oops\r\n\r\n" + b"x" * 9000 + b"\r\n"
+        body = self.part(JPEG) + self.part(oversized) + forged + malformed + self.part(JPEG)
+        for tail in (b"", b"--frame--\r\n", b"--frame\r\nContent-Length: 20\r\n\r\nshort"):
+            self.assertEqual(list(wp.iter_multipart_jpegs(BoundedStream(body + tail), max_bytes=limit)), [JPEG, JPEG])
+
+    def test_window_identity_requires_unique_server_pid_and_class(self):
+        display = Mock()
+        display.owner_pid.side_effect = {21: 110, 22: 220, 23: None}.get
+        display.controller_class.return_value = True
+        with patch.object(os, "getpgid", side_effect={110: 10, 220: 20}.get):
+            self.assertEqual(wp._owned_window(10, display, [0, 21, 22, 23]), 21)
+            self.assertIsNone(wp._owned_window(30, display, [21, 22, 23]))
+            display.owner_pid.side_effect = lambda xid: 110
+            self.assertIsNone(wp._owned_window(10, display, [21, 22]))
+            display.controller_class.return_value = False
+            self.assertIsNone(wp._owned_window(10, display, [21]))
+
+    def test_no_encoder_on_missing_xres_or_bogus_xid(self):
+        failed_lookup = subprocess.CalledProcessError(1, "window_preview.py --find")
+        with patch.object(wp.subprocess, "run", side_effect=failed_lookup):
+            self.assertIsNone(wp.find_controller_window(10, env={"DISPLAY": ":1"}))
+        with (patch.dict(os.environ, {"DISPLAY": ":1"}),
+              patch.object(wp, "_Display") as display, patch.object(wp.subprocess, "Popen") as encoder):
+            display.return_value.owner_pid.return_value = None
+            wp._capture(10, 0xdeadbeef, 1)
+            display.return_value.owner_pid.assert_called_once_with(0xdeadbeef)
+            display.return_value.name_pixmap.assert_not_called()
+            display.return_value.get_image.assert_not_called()
+            encoder.assert_not_called()
+
+    def test_capture_validates_frames_and_reaps_on_eof(self):
+        frames = []
+        source = BytesIO(self.part(b"not a JPEG") + self.part(JPEG))
+        env = dict(DISPLAY=":1", RELAY_TOKEN="secret", SSHPASS="secret", JETSON_SSH_PASSWORD="secret")
+        preview = wp.WindowPreview(100, frames.append, validator=lab_relay.validate_jpeg, env=env)
+        with (patch.object(wp, "find_controller_window", return_value="0xabc"),
+              patch.object(wp.subprocess, "Popen") as launch, patch.object(os, "killpg") as kill):
+            launch.return_value.stdout = source
+            preview.start()
+            preview.reader.join(2)
+            self.assertFalse(preview.reader.is_alive())
+            launch.return_value.wait.assert_called_once_with()
+            self.assertEqual([c.args[1] for c in kill.call_args_list], [wp.signal.SIGTERM, wp.signal.SIGKILL])
+            self.assertTrue(source.closed)
+            preview.stop()
+            self.assertEqual(frames, [JPEG])
+            self.assertEqual(launch.call_args.kwargs["env"], {"DISPLAY": ":1"})
+            self.assertTrue(launch.call_args.kwargs["start_new_session"])
+
+    def test_stop_kills_descendant_holding_stdout_after_leader_exit(self):
+        popen = subprocess.Popen
+        script = ("import os, signal, time, sys\n"
+                  "if os.fork(): os._exit(0)\n"
+                  "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                  f"sys.stdout.buffer.write({self.part(JPEG)!r})\n"
+                  "sys.stdout.buffer.flush()\n"
+                  "time.sleep(30)")
+        received = Event()
+        def launch(cmd, **kwargs):
+            return popen([sys.executable, "-c", script], **kwargs)
+        with (patch.object(wp, "find_controller_window", return_value="0xabc"),
+              patch.object(wp.subprocess, "Popen", side_effect=launch)):
+            preview = wp.WindowPreview(100, lambda _: received.set(), validator=lab_relay.validate_jpeg)
+            preview.start()
+            try:
+                self.assertTrue(received.wait(2))
+                self.assertEqual(preview.proc.wait(timeout=2), 0)
+                self.assertTrue(preview.reader.is_alive())
+            finally:
+                preview.stop()
+            self.assertFalse(preview.reader.is_alive())
+            self.assertTrue(preview.proc.stdout.closed)
+
+    @unittest.skipUnless(shutil.which("xvfb-run"), "isolated X11 integration requires Xvfb")
+    def test_real_xres_capture_and_vanished_window(self):
+        result = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 800x600x24", sys.executable,
+                                 "-B", __file__, "--x11-fixture"], capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_step1_preview_wraps_only_move_a(self):
+        events = []
+        @contextmanager
+        def preview():
+            events.append("start")
+            try:
+                yield
+            finally:
+                events.append("stop")
+
+        with patch.object(hw, "VerifiedLease") as factory:
+            lease = factory.return_value
+            lease.move.side_effect = lambda index: events.append(index)
+            session = hw.verified_lease({}, None, bytes(32), 3, preview=preview())
+            next(session)
+            session.send("B")
+            session.send("close")
+        self.assertEqual(events, ["start", 0, "stop", 1])
 
 
 class CaptureTest(unittest.TestCase):
@@ -563,5 +782,68 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual(guard.pump.call_count, 2)
 
 
+def x11_fixture():
+    # This runs on a fresh, authenticated Xvfb with no desktop or window manager.
+    import ctypes as C
+    x = C.CDLL("libX11.so.6")
+    ptr, xid = C.c_void_p, C.c_ulong
+    d = wp._Display(os.environ["DISPLAY"])
+    root = wp._bind(x, "XDefaultRootWindow", xid, ptr)(d.conn)
+    create = wp._bind(x, "XCreateSimpleWindow", xid, ptr, xid, C.c_int, C.c_int, C.c_uint,
+                      C.c_uint, C.c_uint, xid, xid)
+    window = create(d.conn, root, 0, 0, 320, 240, 0, 0, 0xff0000)
+    set_class = wp._bind(x, "XSetClassHint", C.c_int, ptr, xid, C.POINTER(wp._ClassHint))
+    name = C.c_char_p(b"IsaacSim")
+    hint = wp._ClassHint(C.cast(name, ptr), C.cast(name, ptr))
+    set_class(d.conn, window, C.byref(hint))
+    atom = wp._bind(x, "XInternAtom", xid, ptr, C.c_char_p, C.c_int)
+    change = wp._bind(x, "XChangeProperty", C.c_int, ptr, xid, xid, xid, C.c_int, C.c_int, ptr, C.c_int)
+    def advertise(candidate):
+        change(d.conn, root, atom(d.conn, b"_NET_CLIENT_LIST", 0), 33, 32, 0, C.byref(xid(candidate)), 1)
+        d.sync(d.conn, 0)
+    # A forged _NET_WM_PID identifies another process group.
+    os.setpgid(0, 0)
+    claimed = os.getppid()
+    change(d.conn, window, atom(d.conn, b"_NET_WM_PID", 0), 6, 32, 0, C.byref(xid(claimed)), 1)
+    map_window = wp._bind(x, "XMapWindow", C.c_int, ptr, xid)
+    map_window(d.conn, window)
+    advertise(window)
+    assert d.owner_pid(window) == os.getpid()
+    assert wp.find_controller_window(os.getpgrp()) == hex(window)
+    assert wp.find_controller_window(claimed) is None
+    received = Event()
+    frames = []
+    def receive(frame):
+        frames.append(frame)
+        received.set()
+    with wp.WindowPreview(os.getpgrp(), receive, validator=lab_relay.validate_jpeg):
+        assert received.wait(4), "no encoded frame"
+        # Cover the controller with a green sibling. Its private pixmap stays red.
+        overlay = create(d.conn, root, 0, 0, 320, 240, 0, 0, 0x00ff00)
+        map_window(d.conn, overlay)
+        d.sync(d.conn, 0)
+        received.clear()
+        assert received.wait(3), "no second frame"
+    assert b"\xff\xc0\x00\x11\x08\x01\xe0\x02\x80" in frames[0], "expected 640x480 JPEG"
+    decoded = subprocess.run(["gst-launch-1.0", "-q", "fdsrc", "fd=0", "!", "jpegparse", "!", "jpegdec", "!",
+                          "videoconvert", "!", "video/x-raw,format=RGB", "!", "fdsink", "fd=1"],
+                         input=frames[-1], capture_output=True, timeout=3)
+    assert decoded.returncode == 0, decoded.stderr
+    center = (240 * 640 + 320) * 3
+    rgb = decoded.stdout[center:center + 3]
+    assert rgb[0] > 230 and max(rgb[1:3]) < 24, rgb
+    wp._bind(x, "XDestroyWindow", C.c_int, ptr, xid)(d.conn, window)
+    d.sync(d.conn, 0)
+    for candidate in (window, 0xdeadbeef, root, 0):
+        # Call the encoder handoff directly as if discovery had returned this XID.
+        result = subprocess.run([sys.executable, "-B", wp.__file__, str(os.getpgrp()), hex(candidate), "1"],
+                                capture_output=True, timeout=3)
+        assert result.stdout == b"", "unexpected capture from invalid candidate"
+    d.close(d.conn)
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--x11-fixture"]:
+        x11_fixture()
+    else:
+        unittest.main()

@@ -30,7 +30,12 @@ export class RobotBookingDO extends DurableObject {
     this.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS single_active ON sessions(active) WHERE active = 1');
     this.sql.exec('CREATE TABLE IF NOT EXISTS rig (id INTEGER PRIMARY KEY, heartbeat INTEGER, ready INTEGER, ta TEXT)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS move_keys (session_id TEXT, key TEXT, move TEXT, PRIMARY KEY(session_id,key))');
-    this.sql.exec('CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY, stamp INTEGER, jpeg BLOB)');
+    ctx.storage.transactionSync(() => {
+      this.sql.exec("CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY, stamp INTEGER, jpeg BLOB, seq INTEGER DEFAULT 0, kind TEXT DEFAULT 'checked')");
+      const columns = this.sql.exec('PRAGMA table_info(snapshot)').toArray().map(column => column.name);
+      if (!columns.includes('seq')) this.sql.exec('ALTER TABLE snapshot ADD COLUMN seq INTEGER DEFAULT 0');
+      if (!columns.includes('kind')) this.sql.exec("ALTER TABLE snapshot ADD COLUMN kind TEXT DEFAULT 'checked'");
+    });
   }
 
   save(s) {
@@ -66,11 +71,12 @@ export class RobotBookingDO extends DurableObject {
     const booking_state = current?.booking_state ?? 'AVAILABLE';
     if (action === 'settling') return current?.payment_state === 'settling' ? current : null;
     if (action === 'status') {
+      const snapshot = this.sql.exec('SELECT stamp, kind FROM snapshot WHERE id=1').toArray()[0];
       const recent = this.sql.exec("SELECT data FROM sessions WHERE active=0 AND json_extract(data,'$.booking_state')='AVAILABLE' AND json_extract(data,'$.payment_state')='settled' ORDER BY rowid DESC LIMIT 8");
       return { booking_state, rig_online: online, ta_state: rig?.ta ?? 'unknown', last_heartbeat_at: rig?.heartbeat ?? null,
         controller_ready: !!rig?.ready, rig_label: online ? 'Online' : current ? 'Offline · Session still held' : 'Offline',
         active_session: current ? publicSession(current) : null,
-        snapshot_at: this.sql.exec('SELECT stamp FROM snapshot').toArray()[0]?.stamp ?? null,
+        snapshot_at: snapshot?.stamp ?? null, snapshot_kind: snapshot?.kind ?? null,
         recent_sessions: recent.toArray().map(r => {
           const { session_id, job_id, scope_mask, transaction, motion_state, attestation_hash, terminal_receipt_hash } = JSON.parse(r.data);
           return { session_id, job_id, scope_mask, transaction, motion_state, attestation_hash, terminal_receipt_hash };
@@ -164,8 +170,14 @@ export class RobotBookingDO extends DurableObject {
     return action === 'claim' ? { claimed: true } : publicSession(s);
   }
 
-  putSnapshot(jpeg) {
-    this.sql.exec('INSERT OR REPLACE INTO snapshot VALUES(1, ?, ?)', Date.now(), jpeg);
+  putSnapshot(jpeg, { seq = 0, kind = 'checked' } = {}) {
+    const updated = this.sql.exec(`INSERT INTO snapshot (id, stamp, jpeg, seq, kind) VALUES (1, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET stamp=max(snapshot.stamp+1, excluded.stamp),
+        jpeg=excluded.jpeg, seq=excluded.seq, kind=excluded.kind
+      WHERE excluded.seq=0 OR excluded.seq>snapshot.seq OR
+        (excluded.seq=snapshot.seq AND (snapshot.kind!='checked' OR excluded.kind!='preview'))
+      RETURNING stamp`, Date.now(), jpeg, seq, kind).toArray();
+    return updated.length ? { ok: true } : { ok: true, ignored: true };
   }
   getSnapshot() { return this.sql.exec('SELECT * FROM snapshot').toArray()[0] ?? null; }
 }
@@ -279,8 +291,12 @@ export async function handleRobotRoutes(request, env, { fetchImpl = fetch } = {}
     if (!env.RELAY_TOKEN || !await timingSafeEqualHex(request.headers.get('authorization'), 'Bearer ' + env.RELAY_TOKEN))
       throw new HttpError('Relay authentication required', 403);
     if (path === 'snapshot' && request.method === 'PUT') {
-      await stub.putSnapshot(await snapshotBytes(request));
-      return jsonResponse(200, { ok: true });
+      const rawSeq = request.headers.get('X-Snapshot-Seq') ?? '0';
+      const seq = Number(rawSeq);
+      const kind = request.headers.get('X-Snapshot-Kind') ?? 'checked';
+      if (!/^\d+$/.test(rawSeq) || !Number.isSafeInteger(seq)) throw new HttpError('Invalid snapshot sequence', 400);
+      if (kind !== 'preview' && kind !== 'checked') throw new HttpError('Invalid snapshot kind', 400);
+      return jsonResponse(200, await stub.putSnapshot(await snapshotBytes(request), { seq, kind }));
     }
     if (request.method === 'POST' && ['poll','result'].includes(path)) {
       const data = await readInput(request);
@@ -303,6 +319,8 @@ export async function handleRobotRoutes(request, env, { fetchImpl = fetch } = {}
     if (request.method === 'GET' && path === 'snapshot.jpg') {
       const image = await stub.getSnapshot();
       if (!image) throw new HttpError('No snapshot', 404);
+      if (url.searchParams.has('t') && url.searchParams.get('t') !== String(image.stamp))
+        throw new HttpError('Snapshot superseded', 404);
       return new Response(image.jpeg, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'no-store',
         'last-modified': new Date(image.stamp).toUTCString() } });
     }

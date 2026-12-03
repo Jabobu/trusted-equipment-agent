@@ -20,7 +20,22 @@ ol{padding-left:1.4em}li{padding:6px 0}li code{display:block;color:#b7c4bc;font-
 <section><h2>Recent sessions</h2><ol id="recent"></ol></section></main>
 <script>
 const el=id=>document.getElementById(id), tag=(name,text)=>{const n=document.createElement(name);n.textContent=text;return n};
-let stamp,timer,running=false;
+let requestedStamp,displayedStamp,displayedKind,timer,running=false,executing=false;
+function snapshot(stamp,kind){
+ if(!stamp||requestedStamp===stamp)return;
+ requestedStamp=stamp;
+ const img=new Image();
+ img.alt='Robot cell snapshot';
+ img.onload=()=>{
+  if(displayedStamp!=null&&stamp<=displayedStamp)return;
+  el('frame').replaceChildren(img);
+  displayedStamp=stamp;
+  displayedKind=kind;
+  el('stamp').textContent=(displayedKind==='preview'?'Live preview · ':'Checked frame · ')+new Date(displayedStamp).toLocaleString();
+ };
+ img.onerror=()=>{if(requestedStamp===stamp)requestedStamp=null};
+ img.src='/v1/robots/cell-1/snapshot.jpg?t='+encodeURIComponent(stamp);
+}
 function details(s){
  const list=document.createElement('dl');
  for(const [key,value] of [['Job ID',s.job_id],['Scope',s.scope_mask===3?'Moves A + B':'Move A'],['Motion',s.motion_state],['Attestation',s.attestation_hash],['Opening receipt',s.receipt_hashes?.[0]],['Terminal receipt',s.terminal_receipt_hash]]){
@@ -40,9 +55,10 @@ async function poll(){
   el('active').replaceChildren(s?details(s):tag('p','No active session.'));
   el('moves').replaceChildren(...(s?.moves||[]).map(m=>{const li=tag('li','Move '+m.move+' · '+m.state+(m.verdict?' · SceneChecker '+m.verdict:''));if(m.receipt_hash)li.append(tag('code','ReceiptV2 '+m.receipt_hash));return li}));
   el('recent').replaceChildren(...(data.recent_sessions.length?data.recent_sessions.map(s=>{const li=tag('li','Completed');li.append(details(s));return li}):[tag('li','No completed sessions.')]));
-  if(data.snapshot_at&&stamp!==data.snapshot_at){stamp=data.snapshot_at;const img=new Image();img.alt='Robot cell snapshot';img.src='/v1/robots/cell-1/snapshot.jpg?t='+stamp;el('frame').replaceChildren(img);el('stamp').textContent=new Date(stamp).toLocaleString()}
+  executing=s?.motion_state==='executing';
+  snapshot(data.snapshot_at,data.snapshot_kind);
  }catch{el('health').textContent='Status unavailable';el('state').textContent='Unknown'}
- finally{running=false;if(document.visibilityState==='visible')timer=setTimeout(poll,3000)}
+ finally{running=false;if(document.visibilityState==='visible')timer=setTimeout(poll,executing?1000:3000)}
 }
 document.addEventListener('visibilitychange',poll);poll();
 </script></html>`;

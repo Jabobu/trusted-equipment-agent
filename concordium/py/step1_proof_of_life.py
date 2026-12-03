@@ -13,6 +13,7 @@ binaries untouched.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -657,11 +658,13 @@ class VerifiedLease:
         self.save(terminal_receipt=term_hex, phase="closed")
 
 
-def verified_lease(site, relay, job_id: bytes, scope_mask: int):
+def verified_lease(site, relay, job_id: bytes, scope_mask: int, *, preview=None):
     lease = VerifiedLease(site, relay, dict(job_id=job_id.hex(), scope_mask=scope_mask, receipts=[]), lambda: None)
     lease.open()
     lease.begin_run()
-    action = yield lease.move(0)
+    with preview or nullcontext():
+        move_a = lease.move(0)
+    action = yield move_a
     if action == "B":
         action = yield lease.move(1)
     if action != "close":
@@ -679,7 +682,10 @@ def main() -> int:
     parser.add_argument("--scope-mask", type=int, choices=(1, 3), default=3)
     parser.add_argument("--controller-mode", choices=("headless", "visual", "headless-snapshots"), default="headless")
     parser.add_argument("--operations", default="0", help="Comma-separated op indices, e.g. '0' for Move A or '0,1' for A+B")
+    parser.add_argument("--preview-dir", type=Path, help="Save 1 fps window previews during visual Move A")
     args = parser.parse_args()
+    if args.preview_dir is not None and args.controller_mode != "visual":
+        parser.error("--preview-dir requires --controller-mode visual")
 
     operations = [int(x.strip()) for x in args.operations.split(",") if x.strip()]
     if operations not in ([0], [0, 1]):
@@ -705,7 +711,24 @@ def main() -> int:
         if ready["ta"]["state"] != "idle":
             raise RuntimeError(f"Jetson TA is not idle before Step 1: {ready['ta']}")
 
-        session = verified_lease(site, relay, os.urandom(32), args.scope_mask)
+        preview_frame_count = 0
+        preview = None
+        if args.preview_dir is not None:
+            from lab_relay import validate_jpeg
+            from window_preview import WindowPreview
+
+            def save_preview(frame):
+                nonlocal preview_frame_count
+                path = args.preview_dir / f"preview-{preview_frame_count + 1:03d}.jpg"
+                path.write_bytes(frame)
+                preview_frame_count += 1
+
+            try:
+                args.preview_dir.mkdir(parents=True, exist_ok=True)
+                preview = WindowPreview(controller_proc.pid, save_preview, validator=validate_jpeg)
+            except OSError as exc:
+                print(f"Window preview directory unavailable: {exc}", file=sys.stderr)
+        session = verified_lease(site, relay, os.urandom(32), args.scope_mask, preview=preview)
         next(session)
         if len(operations) == 2:
             session.send("B")
@@ -788,6 +811,7 @@ def main() -> int:
             "aztec": "off",
             "job_id": job_id_hex,
             "operations": operations,
+            "preview_frame_count": preview_frame_count,
             "scope_mask": args.scope_mask,
             "attestation_hash": att.evidence_hash.hex(),
             "receipt0_hash": r0_hash.hex(),

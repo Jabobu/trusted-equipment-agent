@@ -15,11 +15,13 @@ import sys
 import signal
 import tempfile
 import time
-from threading import Lock
+from threading import Condition, Lock, Thread
 import urllib.error
 import urllib.parse
 import urllib.request
 from uuid import uuid4
+
+from window_preview import WindowPreview
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -85,10 +87,11 @@ def error_summary(exc):
     return type(exc).__name__
 
 
-def put_snapshot(url, jpeg_bytes, token):
+def put_snapshot(url, jpeg_bytes, token, *, seq, kind):
     validate_jpeg(jpeg_bytes)
     req = urllib.request.Request(url, data=jpeg_bytes, method="PUT", headers={
         "Content-Type": "image/jpeg", "Authorization": "Bearer " + validate_token(token),
+        "X-Snapshot-Seq": str(seq), "X-Snapshot-Kind": kind,
         "User-Agent": "trusted-equipment-agent-relay/1.0",
     })
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=10):
@@ -171,17 +174,104 @@ class ControllerGroup:
         return 1
 
 
-def upload_snapshot(path, endpoint, token, saved_digest):
+@contextmanager
+def snapshot_warnings():
     try:
-        with open(path, "rb") as stream:
-            data = stream.read(MAX_SNAPSHOT + 1)
-    except FileNotFoundError:
-        return None
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != saved_digest:
-        put_snapshot(endpoint + "/snapshot", data, token)
-        return digest
-    return None
+        yield
+    except Exception as exc:
+        print(f"Snapshot warning: {error_summary(exc)}", file=sys.stderr, flush=True)
+
+
+class SnapshotUploader:
+    """Serialize PUTs with one pending slot per kind and priority for checked frames."""
+    def __init__(self, endpoint, token, last_checked_digest, save_digest, next_seq):
+        self.url, self.token = endpoint + "/snapshot", token
+        self.last_checked_digest, self.save_digest = last_checked_digest, save_digest
+        self.condition = Condition()
+        self.next_seq = next_seq
+        self.pending_checked = None
+        self.preview = None
+        self.preview_enabled = self.restore_checked = self.closing = False
+        self.worker = Thread(target=self._run, name="snapshot-uploader", daemon=True)
+        self.worker.start()
+
+    def start_preview(self):
+        with self.condition:
+            self.preview_enabled = True
+
+    def submit_preview(self, frame):
+        with self.condition:
+            if self.preview_enabled and not self.closing:
+                self.preview = frame
+                self.condition.notify()
+
+    def stop_preview(self):
+        with self.condition:
+            self.preview_enabled = False
+            self.preview = None
+
+    def sync_checked(self, path):
+        # Serialize file sampling on the polling and move threads. latest.jpg is
+        # atomically replaced, so each open sees a complete controller capture.
+        with self.condition:
+            try:
+                with open(path, "rb") as stream:
+                    data = stream.read(MAX_SNAPSHOT + 1)
+            except FileNotFoundError:
+                return
+            digest = hashlib.sha256(data).hexdigest()
+            previous = self.pending_checked[0] if self.pending_checked else self.last_checked_digest
+            restore = self.restore_checked and not self.preview_enabled and self.pending_checked is None
+            if previous == digest and not restore:
+                return
+            validate_jpeg(data)
+            self.stop_preview()
+            self.pending_checked = (digest, data)
+            self.condition.notify()
+
+    def _run(self):
+        digest_invalidated = False
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: self.closing or self.pending_checked or self.preview is not None)
+                if self.pending_checked:
+                    digest, data = self.pending_checked
+                elif self.closing:
+                    return
+                else:
+                    digest, data = None, self.preview
+                    self.preview = None
+                    self.restore_checked = True
+            try:
+                # A crash or timeout during a preview PUT leaves the public image
+                # uncertain. A restarted relay must re-send even an identical JPEG.
+                if digest is None and not digest_invalidated:
+                    self.save_digest(None)
+                    digest_invalidated = True
+                put_snapshot(self.url, data, self.token, seq=self.next_seq(),
+                             kind="preview" if digest is None else "checked")
+                if digest is not None:
+                    self.save_digest(digest)
+                    digest_invalidated = False
+                    with self.condition:
+                        self.last_checked_digest = digest
+                        self.restore_checked = False
+                        if self.pending_checked[0] == digest:
+                            self.pending_checked = None
+            except Exception as exc:
+                print(f"Snapshot upload warning: {error_summary(exc)}", file=sys.stderr, flush=True)
+                if digest is not None:
+                    with self.condition:
+                        self.condition.wait_for(lambda: self.closing or self.pending_checked[0] != digest, timeout=2)
+                        if self.closing and self.pending_checked[0] == digest:
+                            return
+
+    def close(self):
+        with self.condition:
+            self.stop_preview()
+            self.closing = True
+            self.condition.notify()
+        self.worker.join()
 
 
 class Lab:
@@ -192,12 +282,13 @@ class Lab:
         self.controller_mode = controller_mode
         self.db_lock = Lock()
         db.execute("CREATE TABLE IF NOT EXISTS snapshot_upload (endpoint TEXT PRIMARY KEY, digest TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS snapshot_sequence (endpoint TEXT PRIMARY KEY, seq INTEGER NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS recovery (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, result TEXT)")
         row = db.execute("SELECT data FROM recovery WHERE id=1").fetchone()
         self.state = json.loads(row[0]) if row else {"pending_command": None, "unsent_results": []}
         self.controller = self.relay = self.lease = None
-        self.snapshot_future = None
+        self.uploader = None
         self.fault = False
         if self.state.get("controller"):
             owned = ControllerGroup(self.state["controller"])
@@ -247,24 +338,34 @@ class Lab:
             self.state["controller_starting"] = False
             self.checkpoint()
 
-    def sync_snapshot(self, endpoint, token, executor):
-        try:
-            if self.snapshot_future is not None:
-                if not self.snapshot_future.done():
-                    return
-                completed, self.snapshot_future = self.snapshot_future, None
-                digest = completed.result()
-                if digest is not None:
-                    with self.db_lock, self.db:
-                        self.db.execute("INSERT OR REPLACE INTO snapshot_upload VALUES (?, ?)", (endpoint, digest))
-            path = self.state.get("snapshot_file")
-            if not path:
-                return
-            with self.db_lock:
-                saved = self.db.execute("SELECT digest FROM snapshot_upload WHERE endpoint=?", (endpoint,)).fetchone()
-            self.snapshot_future = executor.submit(upload_snapshot, path, endpoint, token, saved[0] if saved else None)
-        except Exception as exc:
-            print(f"Snapshot upload warning: {error_summary(exc)}", file=sys.stderr, flush=True)
+    def start_uploader(self, endpoint, token):
+        with self.db_lock:
+            row = self.db.execute("SELECT digest FROM snapshot_upload WHERE endpoint=?", (endpoint,)).fetchone()
+
+        def save_digest(digest):
+            with self.db_lock, self.db:
+                if digest is None:
+                    self.db.execute("DELETE FROM snapshot_upload WHERE endpoint=?", (endpoint,))
+                else:
+                    self.db.execute("INSERT OR REPLACE INTO snapshot_upload VALUES (?, ?)", (endpoint, digest))
+
+        def next_seq():
+            # Commit before sending: even a lost response or a backwards clock
+            # after restart must never allow a previously issued number to recur.
+            with self.db_lock, self.db:
+                row = self.db.execute("""INSERT INTO snapshot_sequence VALUES (?, ?)
+                    ON CONFLICT(endpoint) DO UPDATE SET seq=max(seq+1, excluded.seq)
+                    RETURNING seq""", (endpoint, int(time.time() * 1000) + 1)).fetchone()
+            return row[0]
+
+        self.uploader = SnapshotUploader(endpoint, token, row[0] if row else None, save_digest, next_seq)
+        return self.uploader
+
+    def sync_snapshot(self):
+        path = self.state.get("snapshot_file")
+        if path and self.uploader:
+            with snapshot_warnings():
+                self.uploader.sync_checked(path)
 
     def inspect(self):
         return self.relay.call({"op": "status"})["ta"]
@@ -338,6 +439,26 @@ class Lab:
         # Save the result and deduplication record in the same SQLite commit.
         self.checkpoint(result)
 
+    def move(self, index):
+        if self.controller_mode != "visual" or self.controller is None or self.uploader is None:
+            return self.lease.move(index)
+        preview = None
+        try:
+            with snapshot_warnings():
+                self.uploader.start_preview()
+                preview = WindowPreview(self.controller.pid, self.uploader.submit_preview, validator=validate_jpeg)
+                preview.start()
+            return self.lease.move(index)
+        finally:
+            # Submit a newly published checked frame before waiting for gst-launch.
+            self.sync_snapshot()
+            with snapshot_warnings():
+                if preview:
+                    preview.stop()
+            with snapshot_warnings():
+                self.uploader.stop_preview()
+            self.sync_snapshot()  # Also restore identical pixels after a preview.
+
     def execute(self, cmd):
         s = self.state
         ta = self.inspect()
@@ -366,9 +487,9 @@ class Lab:
                 self.lease.accept_opening(reply["receipt0_hex"])
             if not s["run_nonce_hex"]:
                 self.lease.begin_run()
-            self.lease.move(0)
+            self.move(0)
         elif cmd["type"] == "move" and cmd["move"] == "B":
-            self.lease.move(1)
+            self.move(1)
         elif cmd["type"] == "close":
             self.lease.close()
         else:
@@ -397,7 +518,7 @@ class Lab:
 def serve(lab, origin, robot, token):
     endpoint = origin + "/internal/robots/" + robot
     future = None
-    with ThreadPoolExecutor(max_workers=1) as executor, ThreadPoolExecutor(max_workers=1) as snapshots:
+    with closing(lab.start_uploader(endpoint, token)), ThreadPoolExecutor(max_workers=1) as executor:
         while True:
             delay = 2
             try:
@@ -427,7 +548,7 @@ def serve(lab, origin, robot, token):
                     raise
                 live = bool(lab.controller and not lab.state.get("controller_starting") and lab.controller.poll() is None)
                 if live:
-                    lab.sync_snapshot(endpoint, token, snapshots)
+                    lab.sync_snapshot()
                 ready = live and not lab.fault
                 reply = request_json(endpoint + "/poll", dict(ta_state=state, controller_ready=ready), token)
                 delay = reply["next_poll_ms"] / 1000

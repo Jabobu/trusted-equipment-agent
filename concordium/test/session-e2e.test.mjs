@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { copyFile, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { AccountAddress, BlockHash, TransactionHash, SequenceNumber, buildBasicAccountSigner } from '@concordium/web-sdk';
 import { Transaction } from '@concordium/web-sdk/transactions';
 import { createSyntheticV1Bundle, parsePlatformAttestationV1, parseReceiptV2 } from '../src/v1-receipts.mjs';
@@ -33,9 +34,10 @@ const holder = { 'X-Session-Secret': secret };
 const bearer = { Authorization: 'Bearer lab-token' };
 const wallet = { accountAddress: AccountAddress.fromBase58(payer), signer: buildBasicAccountSigner('11'.repeat(32)) };
 
-function setup(t) {
+function setup(t, initializeDb) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
+  initializeDb?.(db);
   const ctx = { blockConcurrencyWhile: fn => fn(), storage: {
     sql: { exec(query, ...args) { const rows = db.prepare(query).all(...args); return { toArray: () => rows }; } },
     transactionSync(fn) {
@@ -172,6 +174,96 @@ test('relay credentials, bounded JPEG storage, public dashboard and immutable ca
   assert.deepEqual(new Uint8Array(await (await s.req(base + 'snapshot.jpg')).arrayBuffer()), image);
   assert.match(await (await s.req('/')).text(), /#1655/);
   assert.ok(!JSON.stringify(await s.json('/.well-known/agent-card.json')).includes('booking_state'));
+});
+
+test('legacy snapshot migrates in place and stale preview PUTs preserve checked bytes and stamp', async t => {
+  const s = setup(t, db => db.exec(`CREATE TABLE snapshot (id INTEGER PRIMARY KEY, stamp INTEGER, jpeg BLOB);
+    INSERT INTO snapshot VALUES (1, 123, X'FFD800FFD9')`));
+  const status = () => s.json(base + 'status');
+  const getImage = async stamp => new Uint8Array(await (await s.req(base + 'snapshot.jpg?t=' + stamp)).arrayBuffer());
+  const legacy = Uint8Array.from([255,216,0,255,217]);
+  assert.deepEqual(await getImage(123), legacy);
+  assert.equal((await status()).snapshot_kind, 'checked');
+  const upload = (bytes, headers) => s.fetchWorker(origin + internal + 'snapshot', { method: 'PUT',
+    headers: { ...bearer, 'Content-Type': 'image/jpeg', ...headers }, body: bytes });
+  const put = async (bytes, seq, kind) => {
+    const res = await upload(bytes, { 'X-Snapshot-Seq': String(seq), 'X-Snapshot-Kind': kind });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  for (const seq of ['', '-1', '1.2', '1e3', '0x10', '9007199254740992'])
+    assert.equal((await upload(legacy, { 'X-Snapshot-Seq': seq })).status, 400);
+  for (const kind of ['', 'other', 'Checked'])
+    assert.equal((await upload(legacy, { 'X-Snapshot-Kind': kind })).status, 400);
+  const newer = Uint8Array.from([255,216,1,255,217]);
+  assert.deepEqual(await put(legacy, 7, 'preview'), { ok: true });
+  assert.equal((await status()).snapshot_kind, 'preview');
+  assert.deepEqual(await put(newer, 7, 'checked'), { ok: true });
+  const checked = await status();
+  for (const [seq, kind] of [[6,'preview'], [6,'checked'], [7,'preview']]) {
+    assert.deepEqual(await put(legacy, seq, kind), { ok: true, ignored: true });
+    assert.deepEqual(await status(), checked);
+  }
+  assert.equal(checked.snapshot_kind, 'checked');
+  assert.deepEqual(await getImage(checked.snapshot_at), newer);
+  assert.equal((await s.req(base + 'snapshot.jpg?t=123')).status, 404);
+  assert.deepEqual(await put(legacy, 8, 'preview'), { ok: true });
+  assert.deepEqual(await (await upload(newer)).json(), { ok: true });
+  assert.equal((await status()).snapshot_kind, 'checked');
+});
+
+test('dashboard follows motion cadence and swaps only the newest loaded snapshot', async t => {
+  const html = await (await setup(t).req('/')).text();
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const elements = new Map(), images = [];
+  const element = () => ({ append() {}, replaceChildren(child) { this.child = child; } });
+  const document = {
+    visibilityState: 'visible', addEventListener() {}, createElement: element,
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, element());
+      return elements.get(id);
+    },
+  };
+  let timer;
+  const status = { active_session: null, snapshot_at: 1000, snapshot_kind: 'checked', recent_sessions: [] };
+  await runInNewContext(script, {
+    document, Image: class { constructor() { images.push(this); } },
+    fetch: async url => { assert.equal(url, base + 'status'); return Response.json(status); },
+    clearTimeout() {}, setTimeout(poll, delay) { timer = { poll, delay }; },
+  });
+  assert.equal(timer.delay, 3000);
+  const frame = document.getElementById('frame'), stamp = document.getElementById('stamp');
+  assert.equal(frame.child, undefined);
+  images[0].onload();
+  assert.equal(frame.child, images[0]);
+  assert.match(stamp.textContent, /^Checked frame · /);
+  status.active_session = { motion_state: 'executing' };
+  status.snapshot_kind = 'preview';
+  status.snapshot_at++;
+  await timer.poll();
+  assert.equal(timer.delay, 1000);
+  assert.equal(frame.child, images[0]);
+  assert.match(stamp.textContent, /^Checked frame · /);
+  status.snapshot_at++;
+  await timer.poll();
+  images[1].onload(); // A newer request is pending when this slow response finishes.
+  assert.equal(frame.child, images[1]);
+  assert.match(stamp.textContent, /^Live preview · /);
+  status.snapshot_at++;
+  status.snapshot_kind = 'checked';
+  await timer.poll();
+  images[3].onload();
+  images[2].onload();
+  assert.equal(frame.child, images[3]);
+  assert.equal(images[3].src, base + 'snapshot.jpg?t=' + status.snapshot_at);
+  assert.match(stamp.textContent, /^Checked frame · /);
+  status.snapshot_kind = 'preview';
+  status.snapshot_at++;
+  status.active_session.motion_state = 'waiting_for_buyer';
+  await timer.poll();
+  assert.equal(timer.delay, 3000);
+  images[4].onload();
+  assert.match(stamp.textContent, /^Live preview · /);
 });
 
 async function buyer(t, s) {
