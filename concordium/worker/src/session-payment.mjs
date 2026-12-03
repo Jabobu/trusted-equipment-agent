@@ -1,11 +1,14 @@
 import { HttpError, hexToBytes, sha256Hex } from './worker-payment.mjs';
 
-// Field order is part of the signed memo.
-export function sessionPurchaseTerms(origin, robotId, sessionId, jobId, scopeMask, holdExpiresAt, terms) {
-  return { v: 1, kind: 'robot_session', network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
-    origin, robot_id: robotId, session_id: sessionId, job_id: jobId, scope_mask: scopeMask,
-    hold_expires_at: holdExpiresAt, amount: terms.amount, asset: terms.asset,
-    pay_to: terms.payTo, fee_payer: terms.extra.feePayer };
+import { checkPreparedTransfer } from './browser/session-terms.js';
+export { sessionPurchaseTerms, buildSponsorReceipt, expectedSponsorMemoHex } from './browser/session-terms.js';
+
+export async function validatePreparedTransaction(prepared, { payer, terms, resource }) {
+  const [sender, recipient, sponsor] = await Promise.all([payer, terms.payTo, terms.extra.feePayer].map(accountHex));
+  if ([recipient, sponsor].some(address => address.slice(0, 58) === sender.slice(0, 58)))
+    throw new HttpError('Sender cannot match sponsor or recipient', 402);
+  try { return await checkPreparedTransfer(prepared, { payer, terms, resource }); }
+  catch (error) { throw new HttpError(error.message, 502); }
 }
 
 // The Worker only accepts a V1 sponsored TransferWithMemo. Keep this narrow

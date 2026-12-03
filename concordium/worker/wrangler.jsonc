@@ -2,6 +2,7 @@
   "name": "trusted-equipment-agent",
   "main": "src/index.mjs",
   "compatibility_date": "2026-12-02",
+  "build": { "command": "node build-browser-assets.mjs" },
   "keep_vars": true,
   "observability": { "enabled": true, "traces": { "enabled": true } },
   "durable_objects": { "bindings": [

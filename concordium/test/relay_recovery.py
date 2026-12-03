@@ -95,6 +95,38 @@ class FakeTA:
         raise AssertionError(op)
 
 
+class SponsorPaymentTest(unittest.TestCase):
+    @patch.dict(os.environ, PAY_TO="seller", FEE_PAYER="sponsor", PRICE_MICRO_CCD="10000")
+    def test_receipt_memo_binds_ticket_job_and_scope_on_both_proxy_paths(self):
+        fields = dict(v=1, kind="robot_session", network=lab_relay.NETWORK, origin="https://lab.test",
+                      robot_id="cell-1", session_id="bb" * 32, job_id="aa" * 32, scope_mask=3,
+                      hold_expires_at=12345, amount="10000", asset="CCD", pay_to="seller", fee_payer="sponsor")
+        cmd = dict(payment_mode="sponsor_first", prepare_ticket="test-ticket-123456789",
+                   transaction="cc" * 32, payer="buyer", session_id=fields["session_id"],
+                   job_id=fields["job_id"], scope_mask=3, fields=fields)
+        # Fixed vector from the canonical JavaScript receipt.
+        memo = "d81858487846" + b"x402r:22827a0f3a28c4afbc49bed9ce780f485d5d8e27a78eb196dcfffdc271867dce".hex()
+        status = dict(status="finalized", outcome="success", transactionHash=cmd["transaction"],
+                      sender="buyer", to="seller", amount="10000", sponsor={"sponsor": "sponsor"})
+        for fallback in (False, True):
+            def responses(value):
+                if fallback:
+                    row = dict(transactionHash=cmd["transaction"], details=dict(type="transferWithMemo", memo=value))
+                    return [status, {"transactions": [row]}]
+                return [dict(status, memo=value)]
+
+            for wire in (memo, memo.upper()):
+                with self.subTest(fallback=fallback, wire=wire), patch.object(lab_relay, "request_json", side_effect=responses(wire)):
+                    lab_relay.verify_payment(cmd, fields["origin"], "cell-1")
+            for change, wire in [({"prepare_ticket": "another-valid-ticket"}, memo), ({"prepare_ticket": "?"}, memo),
+                                 ({"job_id": "dd" * 32}, memo), ({"scope_mask": 1}, memo), ({}, "004c" + memo)]:
+                with self.subTest(change=change, fallback=fallback), self.assertRaises(ValueError):
+                    altered = dict(cmd, **change)
+                    altered["fields"] = {**fields, **{k: v for k, v in change.items() if k in fields}}
+                    with patch.object(lab_relay, "request_json", side_effect=responses(wire)):
+                        lab_relay.verify_payment(altered, fields["origin"], "cell-1")
+
+
 class RelayTest(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()

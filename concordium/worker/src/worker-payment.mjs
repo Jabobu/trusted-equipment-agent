@@ -225,74 +225,132 @@ async function proxyJson(url, fetchImpl) {
   return readBoundedJson(res);
 }
 
-async function* accountHistory(base, payer, fetchImpl) {
+async function* historyPages(base, payer, fetchImpl, previous) {
   const url = new URL('/v1/accTransactions/' + encodeURIComponent(payer), base);
   url.search = 'limit=100&order=d';
-  let previous;
   for (;;) {
+    if (previous != null) url.searchParams.set('from', previous);
     const { transactions } = await proxyJson(url, fetchImpl);
-    if (!Array.isArray(transactions)) throw new Error('Invalid account history');
+    if (!Array.isArray(transactions) || transactions.length > 100) throw new Error('Invalid account history');
     for (const tx of transactions) {
-      if (!Number.isSafeInteger(tx.id) || (previous !== undefined && tx.id >= previous))
+      if (!Number.isSafeInteger(tx.id) || (previous != null && tx.id >= previous))
         throw new Error('Invalid history cursor');
       previous = tx.id;
-      yield tx;
     }
+    yield transactions;
     if (transactions.length < 100) return;
-    url.searchParams.set('from', previous);
   }
 }
 
+const wireMemo = /^(?:004b[0-9a-f]{150}|004c[0-9a-f]{152})$/;
+
 export function matchesProxyMemo(value, expected) {
   return typeof value === 'string' && typeof expected === 'string' &&
-    /^004b[0-9a-f]{150}$/.test(expected) && value.toLowerCase() === expected.slice(4);
+    wireMemo.test(expected) && value.toLowerCase() === expected.slice(4);
 }
 
-async function verifyFinalizedViaWalletProxy(base, txHash, { payer, payTo, amount, feePayer, memo }, fetchImpl) {
-  if (!/^004b[0-9a-f]{150}$/.test(memo) || !isHashHex(txHash)) return false;
+async function finalizedStatus(base, txHash, { payer, payTo, amount, feePayer, memo }, fetchImpl) {
+  if (!wireMemo.test(memo) || !isHashHex(txHash)) return false;
   const url = new URL('/v0/submissionStatus/' + txHash.toLowerCase(), base);
   const status = await proxyJson(url, fetchImpl);
   if (status?.status !== 'finalized' || status.outcome !== 'success' ||
       status.transactionHash?.toLowerCase() !== txHash.toLowerCase() || status.sender !== payer ||
       status.to !== payTo || String(status.amount) !== String(amount) || status.sponsor?.sponsor !== feePayer) return false;
   if (Object.hasOwn(status, 'memo')) return matchesProxyMemo(status.memo, memo);
-  for await (const tx of accountHistory(base, payer, fetchImpl)) {
-    if (tx.transactionHash === txHash) return tx.details?.type === 'transferWithMemo' && matchesProxyMemo(tx.details.memo, memo);
+  return null; // Finalized transfer, but this proxy exposes its memo only in account history.
+}
+
+async function verifyFinalizedViaWalletProxy(base, txHash, expected, fetchImpl) {
+  const status = await finalizedStatus(base, txHash, expected, fetchImpl);
+  if (status !== null) return status;
+  for await (const page of historyPages(base, expected.payer, fetchImpl)) {
+    const tx = page.find(row => row.transactionHash === txHash);
+    if (tx) return tx.details?.type === 'transferWithMemo' && matchesProxyMemo(tx.details.memo, expected.memo);
   }
   return false;
+}
+
+export async function findFinalizedByMemo(base, expected, fetchImpl) {
+  for await (const page of historyPages(base, expected.payer, fetchImpl)) {
+    for (const tx of page) {
+      if (tx.origin?.type === 'self' && tx.details?.type === 'transferWithMemo' &&
+          matchesProxyMemo(tx.details.memo, expected.memo) &&
+          await finalizedStatus(base, tx.transactionHash, expected, fetchImpl) !== false) return tx.transactionHash;
+    }
+    break;
+  }
 }
 
 export async function reconcileProxyPayment(base, s, fetchImpl) {
   const terms = s.accepts[0];
   const expected = { payer: s.payer, payTo: terms.payTo, amount: terms.amount, feePayer: terms.extra.feePayer,
     memo: s.expected_memo ?? await expectedMemoHex(s.fields) };
-  const verify = hash => verifyFinalizedViaWalletProxy(base, hash, expected, fetchImpl);
   const candidate = s.candidate_tx_hash ?? s.candidate;
-  if (candidate && await verify(candidate).catch(() => false)) return { transaction: candidate };
-  const expiry = s.tx_expiry ?? s.hold_expires_at / 1000;
-  if (Date.now() / 1000 <= expiry + 30) return;
-  const nonce = await proxyJson(new URL('/v0/accNonce/' + encodeURIComponent(s.payer), base), fetchImpl).catch(() => null);
-  const finalNonce = s.tx_nonce != null && nonce?.allFinal === true && Number.isSafeInteger(nonce.nonce) && nonce.nonce >= 1;
-  if (finalNonce && BigInt(nonce.nonce) <= BigInt(s.tx_nonce)) return { unused: true };
+  const verify = hash => finalizedStatus(base, hash, expected, fetchImpl).catch(() => false);
+  const candidateStatus = candidate ? await verify(candidate) : false;
+  if (candidateStatus === true) return { transaction: candidate };
 
-  // History has no sender nonce. Account for every consumed nonce before
-  // interpreting absence of the memo (the history index can lag the node).
-  let outgoing = 0;
-  let unresolved = false;
-  for await (const tx of accountHistory(base, s.payer, fetchImpl)) {
-    if (tx.origin?.type === 'self' && isHashHex(tx.transactionHash)) outgoing++;
-    if (tx.origin?.type !== 'self' || tx.details?.type !== 'transferWithMemo') continue;
-    const d = tx.details;
-    if (d.outcome === 'reject' || (d.transferSource && d.transferSource !== s.payer) ||
-        (d.transferDestination && d.transferDestination !== terms.payTo) ||
-        (d.transferAmount != null && String(d.transferAmount) !== terms.amount) ||
-        (tx.sponsor && tx.sponsor.sponsor !== expected.feePayer)) continue;
-    if (typeof d.memo !== 'string') { unresolved = true; continue; }
-    if (!matchesProxyMemo(d.memo, expected.memo)) continue;
-    if (await verify(tx.transactionHash)) return { transaction: tx.transactionHash };
-    unresolved = true;
+  const expiry = s.tx_expiry ?? s.hold_expires_at / 1000;
+  const createdCutoff = Math.floor((s.hold_expires_at - (terms.maxTimeoutSeconds || 120) * 1000) / 1000) - 300;
+  const pastGrace = Date.now() / 1000 > expiry + 30;
+  let lastFinalTimeSec = 0, finalNonce = false, nonce;
+  if (pastGrace) {
+    const health = await proxyJson(new URL('/v0/health', base), fetchImpl).catch(() => null);
+    if (health?.healthy === true && typeof health.lastFinalTime === 'string') {
+      lastFinalTimeSec = Math.floor(Date.parse(health.lastFinalTime) / 1000) || 0;
+    }
+    if (lastFinalTimeSec > expiry) {
+      nonce = await proxyJson(new URL('/v0/accNonce/' + encodeURIComponent(s.payer), base), fetchImpl).catch(() => null);
+      finalNonce = s.tx_nonce != null && nonce?.allFinal === true && Number.isSafeInteger(nonce.nonce) && nonce.nonce >= 1;
+      if (finalNonce && BigInt(nonce.nonce) <= BigInt(s.tx_nonce)) return { unused: true };
+    }
+  } else if (candidateStatus !== null && s.reconcile_cursor == null) {
+    if (!candidate) {
+      const transaction = await findFinalizedByMemo(base, expected, fetchImpl);
+      if (transaction) return { transaction };
+    }
+    return;
   }
-  if (finalNonce && !unresolved && outgoing === nonce.nonce - 1) return { unused: true };
+
+  // Carry evidence from every page. A scan started while finality was lagging
+  // can recover a payment, but cannot prove absence using a newer chain head.
+  const previous = s.reconcile_cursor;
+  const progress = s.reconcile_progress ?? { outgoing: 0, unresolved: false, newestBlockTime: 0, startFinalTime: lastFinalTimeSec };
+  let { outgoing, unresolved, newestBlockTime } = progress;
+  const { startFinalTime } = progress;
+  let pages = 0;
+  const maxPages = 5;
+  for await (const page of historyPages(base, s.payer, fetchImpl, previous)) {
+    let reachedCutoff = false;
+    for (const tx of page) {
+      if (typeof tx.blockTime === 'number') {
+        if (tx.blockTime < createdCutoff) { reachedCutoff = true; break; }
+        newestBlockTime = Math.max(newestBlockTime, tx.blockTime);
+      }
+      if (tx.origin?.type !== 'self') continue;
+      if (isHashHex(tx.transactionHash)) outgoing++;
+      const d = tx.details;
+      if (d?.type !== 'transferWithMemo' || d.outcome === 'reject' ||
+          (d.transferSource && d.transferSource !== s.payer) || (d.transferDestination && d.transferDestination !== terms.payTo) ||
+          (d.transferAmount != null && String(d.transferAmount) !== terms.amount) ||
+          (tx.sponsor && tx.sponsor.sponsor !== expected.feePayer)) continue;
+      if (typeof d.memo !== 'string') { unresolved = true; continue; }
+      if (!matchesProxyMemo(d.memo, expected.memo)) continue;
+      const status = tx.transactionHash === candidate ? candidateStatus : await verify(tx.transactionHash);
+      if (status === true || status === null) return { transaction: tx.transactionHash };
+      unresolved = true;
+    }
+    const reachedEnd = !reachedCutoff && page.length < 100;
+    if (reachedCutoff || reachedEnd) {
+      const finalizedThrough = Math.min(startFinalTime, lastFinalTimeSec);
+      if (finalizedThrough > expiry && !unresolved &&
+          ((reachedEnd && finalNonce && outgoing === nonce.nonce - 1) ||
+           (reachedCutoff && (newestBlockTime > expiry || finalizedThrough > expiry + 60)))) return { unused: true };
+      // Retry from the head so newly indexed or previously unresolved rows are rechecked.
+      return previous != null ? { cursor: null } : undefined;
+    }
+    if (++pages === maxPages) return { cursor: page.at(-1).id, progress: { outgoing, unresolved, newestBlockTime, startFinalTime } };
+  }
 }
 
 export { NETWORK, DEFINITE_REFUSALS, hexToBytes, bytesToHex, sha256Hex, timingSafeEqualHex, encodeBase64Json,

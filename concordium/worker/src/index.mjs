@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { AGENT_CARD_TEXT, INITIAL_REPORTS } from './assets.mjs';
+import { CHECKOUT_JS, SESSION_TERMS_JS } from './browser-assets.mjs';
 
 import { NETWORK, DEFINITE_REFUSALS, sha256Hex, encodeBase64Json, decodeBase64Json, isHashHex,
   isConcordiumAddress, safeReason, explorerUrl, canonicalJson, readBoundedJson, jsonResponse,
@@ -218,16 +219,21 @@ export async function handleRequest(request, env, { fetchImpl = fetch } = {}) {
   const walletProxyUrl = env.WALLET_PROXY_URL || 'https://wallet-proxy.testnet.concordium.com';
   const badgeTokenAddress = env.BADGE_TOKEN_ADDRESS;
   const priceMicroCcd = String(env.PRICE_MICRO_CCD || '10000');
-  const reports = buildReportsMap();
 
   try {
-    if (url.pathname === '/' && request.method === 'GET') return dashboard(priceMicroCcd, origin, badgeTokenAddress);
+    if (request.method === 'GET' && (url.pathname === '/checkout.js' || url.pathname === '/session-terms.js')) {
+      return new Response(url.pathname === '/checkout.js' ? CHECKOUT_JS : SESSION_TERMS_JS, {
+        headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' },
+      });
+    }
+    if (url.pathname === '/' && request.method === 'GET') return dashboard(priceMicroCcd, origin, badgeTokenAddress, payTo, feePayer);
     if (url.pathname === '/agent-guide.md' && request.method === 'GET') {
       return agentGuide(origin, priceMicroCcd, payTo, feePayer, badgeTokenAddress);
     }
     if (/^\/(?:v1|internal)\/robots\//.test(url.pathname)) return await handleRobotRoutes(request, env, { fetchImpl });
     if (request.method !== 'GET') return jsonResponse(405, { error: 'GET required' });
 
+    const reports = buildReportsMap();
     if (url.pathname === '/health') {
       return jsonResponse(200, {
         status: 'ok',

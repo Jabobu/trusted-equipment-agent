@@ -139,7 +139,17 @@ def verify_payment(cmd, origin, robot):
             cmd["scope_mask"] not in (1, 3) or not re.fullmatch("[0-9a-f]{64}", cmd["job_id"])):
         raise ValueError("payment command mismatch")
     digest = hashlib.sha256(json.dumps(expected, separators=(",", ":")).encode()).hexdigest()
-    memo = "d81858477845" + ("x402:" + digest).encode().hex()
+    if cmd.get("payment_mode") == "sponsor_first":
+        ticket = cmd.get("prepare_ticket")
+        if not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", ticket):
+            raise ValueError("invalid prepare ticket")
+        resource = f"{origin}/v1/robots/{robot}/sessions/{cmd['session_id']}/quote/{digest}"
+        receipt = dict(kind="x402-concordium-receipt", v=1, network=NETWORK, asset=expected["asset"],
+                       amount=expected["amount"], payTo=expected["pay_to"], resource=resource, ticket=ticket)
+        receipt_hash = hashlib.sha256(json.dumps(receipt, separators=(",", ":")).encode()).hexdigest()
+        memo = "d81858487846" + ("x402r:" + receipt_hash).encode().hex()
+    else:
+        memo = "d81858477845" + ("x402:" + digest).encode().hex()
     status = request_json(PROXY + "/v0/submissionStatus/" + tx)
     if (status.get("status") != "finalized" or status.get("outcome") != "success" or
             status.get("transactionHash") != tx or status.get("sender") != cmd["payer"] or
@@ -149,7 +159,7 @@ def verify_payment(cmd, origin, robot):
     actual = status.get("memo")
     if "memo" not in status:
         actual = history_memo(cmd["payer"], tx)
-    if actual != memo:
+    if not (isinstance(actual, str) and actual.lower() == memo):
         raise ValueError("wallet proxy session memo missing or incorrect")
 
 
