@@ -4,7 +4,7 @@
   "compatibility_date": "2026-12-02",
   "build": { "command": "node build-browser-assets.mjs" },
   "keep_vars": true,
-  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false }, "traces": { "enabled": false } },
   "durable_objects": { "bindings": [
     { "name": "PURCHASE_LEDGER", "class_name": "PurchaseLedgerDO" },
     { "name": "ROBOT_BOOKING", "class_name": "RobotBookingDO" }
