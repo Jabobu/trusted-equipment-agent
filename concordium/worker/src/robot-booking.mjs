@@ -319,11 +319,20 @@ async function prepare(request, env, run, session_id, fetchImpl) {
   if (s.payment_state === 'settling') return preparedResponse(s);
   try {
     const terms = s.accepts[0], resource = quoteUrl(s.fields, await sha256Hex(JSON.stringify(s.fields)));
+    if (sender === terms.payTo || sender === terms.extra.feePayer)
+      throw new HttpError('Buyer account cannot be the provider or sponsor wallet.', 400);
     const res = await fetchImpl(new URL('/prepare', env.FACILITATOR_URL || 'https://ccd-facilitator.fizzl.eu'), {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(30000), headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ paymentRequirements: terms, sender, resource }) });
     if (res.status === 429) throw new HttpError('Sponsor preparation rate limit reached. Please try again later.', 429);
-    if (res.status !== 200) throw new HttpError('Facilitator preparation failed', 502);
+    if (res.status !== 200) {
+      const errBody = await readBoundedJson(res, 8192).catch(() => null);
+      const code = errBody?.error;
+      if (code === 'insufficient_funds') throw new HttpError('Insufficient test CCD balance in selected wallet.', 400);
+      if (code === 'invalid_sender') throw new HttpError('Selected account was not found on Concordium testnet.', 400);
+      if (res.status === 400) throw new HttpError('Facilitator rejected payment preparation (' + (typeof code === 'string' && /^[a-z0-9_]{1,48}$/.test(code) ? code : 'invalid_request') + ').', 400);
+      throw new HttpError('Facilitator preparation failed', 502);
+    }
     const prepared = await readBoundedJson(res, 32768).catch(() => { throw new HttpError('Invalid facilitator response', 502); });
     const { receipt, expected_memo } = await validatePreparedTransaction(prepared, { payer: sender, terms, resource });
     const { ticket, transaction: tx } = prepared;

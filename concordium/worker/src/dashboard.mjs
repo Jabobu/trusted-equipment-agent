@@ -31,7 +31,7 @@ button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere
 <article><h2>Lab snapshot</h2><figure><div id="frame">Awaiting first snapshot</div><figcaption id="stamp"></figcaption></figure></article></div>
 <section id="browser-checkout" data-badge="${esc(badge)}" data-price="${esc(priceMicroCcd)}" data-pay-to="${esc(payTo)}" data-fee-payer="${esc(feePayer)}">
 <h2>Rent in browser (Concordium Wallet for Web)</h2><div class="card">
-<button type="button" id="wallet-connect">Connect Concordium Wallet</button> <small id="wallet-account"></small>
+<button type="button" id="wallet-connect">Connect Concordium Wallet</button> <button type="button" id="wallet-disconnect" hidden>Disconnect</button> <small id="wallet-account"></small>
 <p id="wallet-install" hidden>To connect, install <a href="https://docs.concordium.com/en/mainnet/docs/browser-wallet/setup-browser-wallet.html">Concordium Wallet for Web</a>.</p>
 <div class="actions"><label>Scope <select id="rent-scope"><option value="3">Moves A + B (${esc(price)} test CCD)</option><option value="1">Move A only (${esc(price)} test CCD)</option></select></label>
 <button type="button" id="browser-rent" disabled>Rent · ${esc(price)} test CCD</button></div>

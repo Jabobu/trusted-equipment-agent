@@ -54,13 +54,20 @@ export async function browserCheckout(panel) {
     canContinue = false;
   }
 
+  const selfPayer = addr => !!addr && (addr === payTo || addr === feePayer);
+
   function render() {
     const inUse = detail?.booking_state === 'IN_USE';
     el('wallet-account').textContent = account || '';
     el('wallet-install').hidden = !!window.concordium;
+    el('wallet-connect').textContent = account ? 'Switch account' : 'Connect Concordium Wallet';
     el('wallet-connect').disabled = busy;
+    if (el('wallet-disconnect')) {
+      el('wallet-disconnect').hidden = !account;
+      el('wallet-disconnect').disabled = busy;
+    }
     el('rent-scope').disabled = busy || !!saved;
-    el('browser-rent').disabled = busy || !account || !panel.rigAvailable || !!saved;
+    el('browser-rent').disabled = busy || !account || selfPayer(account) || !panel.rigAvailable || !!saved;
     el('retry-wallet').textContent = saved?.prepared ? 'Retry wallet approval' : 'Continue checkout';
     el('retry-wallet').hidden = !saved || !!saved.tx_hash || !!detail ||
       !(saved.prepared ? saved.expiry > Date.now() / 1000 : canContinue);
@@ -89,8 +96,12 @@ export async function browserCheckout(panel) {
     if (!window.concordium) throw Error('Install Concordium Wallet for Web, then reconnect.');
     const accounts = await window.concordium.requestAccounts();
     await checkChain();
-    if (!accounts?.[0]) throw Error('Select an account in Concordium Wallet.');
-    account = accounts[0];
+    const list = Array.isArray(accounts) ? accounts.filter(Boolean) : [accounts].filter(Boolean);
+    if (!list.length) throw Error('Select an account in Concordium Wallet.');
+    account = list.find(a => !selfPayer(a)) ?? list[0];
+    if (selfPayer(account)) {
+      note('Connected account is the provider/sponsor wallet and cannot pay itself. Switch to a buyer testnet account in Concordium Wallet for Web, then click Switch account.');
+    }
   }
 
   async function api(path, { secret, body, status } = {}) {
@@ -228,9 +239,15 @@ export async function browserCheckout(panel) {
     };
   }
 
-  onClick('wallet-connect', async () => { await connect(); if (!saved) note(''); });
+  onClick('wallet-connect', async () => { await connect(); if (!saved && !selfPayer(account)) note(''); });
+  if (el('wallet-disconnect')) {
+    onClick('wallet-disconnect', async () => {
+      account = null;
+      if (!saved) note('Disconnected. Switch accounts in Concordium Wallet for Web, then click Connect.');
+    });
+  }
   onClick('browser-rent', async () => {
-    if (saved || !account || !panel.rigAvailable) return;
+    if (saved || !account || selfPayer(account) || !panel.rigAvailable) return;
     const payer = account;
     checkSponsoredWallet();
     await checkChain();
@@ -257,7 +274,12 @@ export async function browserCheckout(panel) {
   });
   const resetAccount = () => { account = null; render(); };
   window.concordium?.on?.('accountDisconnected', resetAccount);
-  window.concordium?.on?.('accountChanged', resetAccount);
+  window.concordium?.on?.('accountChanged', next => {
+    account = typeof next === 'string' && next ? next : null;
+    if (selfPayer(account)) note('Connected account is the provider/sponsor wallet and cannot pay itself. Switch to a buyer testnet account in Concordium Wallet for Web.');
+    else if (!saved) note('');
+    render();
+  });
   window.concordium?.on?.('chainChanged', resetAccount);
   panel.addEventListener('availability', render);
   if (saved) note('Restoring your session and checking payment…');
