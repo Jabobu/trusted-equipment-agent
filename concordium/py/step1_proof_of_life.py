@@ -88,23 +88,13 @@ def _cosign_v2_with_cryptography(receipt: cp.ReceiptV2, private_key: ec.Elliptic
     return sig
 
 
-def _start_controller(site: dict, run_dir: Path, on_spawn=None) -> tuple[subprocess.Popen, Path]:
-    check = subprocess.run(["pgrep", "-af", "tools.ros2_server"], capture_output=True, text=True)
-    existing = [ln for ln in check.stdout.splitlines() if "tools.ros2_server" in ln and "pgrep" not in ln]
-    if existing:
-        raise RuntimeError(f"controller already running: {existing[0]}")
-
+def _controller_launch(site, out_parent, controller_mode, snapshot_file):
     ctrl = site["controller"]
     ws_root = Path(site["workstation"]["root"])
     scene = Path(ctrl["scene_checkout"])
     keys_dir = ws_root / "keys" / "robot"
     dds_profile = ws_root / "public" / "fastdds.workstation.xml"
     domain = str(site["ros_link"]["ros_domain_id"])
-    ready_timeout = float(ctrl.get("ready_timeout_seconds", 180))
-
-    out_parent = run_dir / "controller"
-    out_parent.mkdir(parents=True, mode=0o700)
-    log_path = out_parent / "normal.log"
 
     env = {
         **{k: v for k, v in os.environ.items() if k not in ("SSHPASS", "JETSON_SSH_PASSWORD", "RELAY_TOKEN")},
@@ -115,21 +105,56 @@ def _start_controller(site: dict, run_dir: Path, on_spawn=None) -> tuple[subproc
         "ACCEPT_EULA": "Y",
         "OMNI_KIT_ACCEPT_EULA": "YES",
         "PRIVACY_CONSENT": "N",
+        "PYTHONDONTWRITEBYTECODE": "1",
     }
     if ctrl.get("python_path"):
         env["PYTHONPATH"] = str(ctrl["python_path"])
 
+    if controller_mode == "headless":
+        return (["bash", str(scene / "tools/run_ros2_native.sh"), "server", str(keys_dir),
+                 str(out_parent), "normal", "normal"], env, None)
+    if controller_mode not in ("visual", "headless-snapshots"):
+        raise ValueError(f"Unknown controller mode: {controller_mode}")
+
+    isaac_python = Path(ctrl["isaac_python"]).resolve()
+    prefix = Path(ctrl["prc_ros_prefix"]).resolve()
+    jazzy = isaac_python.parent / "exts/isaacsim.ros2.core/jazzy"
+    env.pop("PRC_RUNTIME_IMAGE", None)
+    env.update(ISAAC_PYTHON=str(isaac_python), ISAAC_PATH=str(isaac_python.parent),
+               PRC_ROS_PREFIX=str(prefix), OMNICLIENT_HUB_MODE="disabled", PRC_RUNTIME_KIND="native",
+               ROS_DISTRO="jazzy", RMW_IMPLEMENTATION="rmw_fastrtps_cpp", FASTDDS_BUILTIN_TRANSPORTS="UDPv4")
+    for key, paths in (("PYTHONPATH", [prefix / "lib/python3.12/site-packages", jazzy / "rclpy", scene.resolve()]),
+                       ("LD_LIBRARY_PATH", [prefix / "lib", jazzy / "lib"])):
+        if env.get(key):
+            paths.append(env[key])
+        env[key] = os.pathsep.join(map(str, paths))
+    cmd = [str(isaac_python), str(Path(__file__).resolve().with_name("visual_ros2_server.py")),
+           "--authority-public-der", str(keys_dir.resolve() / "authority.der"),
+           "--evidence-private-pem", str(keys_dir.resolve() / "evidence.pem"),
+           "--output", str(out_parent.resolve() / "normal"), "--scenario", "normal", "--mode", controller_mode]
+    if snapshot_file is not None:
+        cmd.extend(["--snapshot-file", str(Path(snapshot_file).resolve())])
+    return cmd, env, scene
+
+
+def _start_controller(site: dict, run_dir: Path, on_spawn=None, *, controller_mode="headless",
+                      snapshot_file=None) -> tuple[subprocess.Popen, Path]:
+    check = subprocess.run(["pgrep", "-af", r"(^|[ /])(tools\.ros2_server|visual_ros2_server\.py)( |$)"],
+                           capture_output=True, text=True)
+    if check.stdout.strip():
+        raise RuntimeError(f"controller already running: {check.stdout.splitlines()[0]}")
+
+    ready_timeout = float(site["controller"].get("ready_timeout_seconds", 180))
+    if controller_mode != "headless":
+        ready_timeout = max(ready_timeout, 300.0)
+    out_parent = run_dir / "controller"
+    out_parent.mkdir(parents=True, mode=0o700)
+    log_path = out_parent / "normal.log"
+    cmd, env, cwd = _controller_launch(site, out_parent, controller_mode, snapshot_file)
     with open(log_path, "ab") as log_handle:
         proc = subprocess.Popen(
-            [
-                "bash",
-                str(scene / "tools/run_ros2_native.sh"),
-                "server",
-                str(keys_dir),
-                str(out_parent),
-                "normal",
-                "normal",
-            ],
+            cmd,
+            cwd=cwd,
             stdout=log_handle,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
@@ -139,7 +164,7 @@ def _start_controller(site: dict, run_dir: Path, on_spawn=None) -> tuple[subproc
     try:
         if on_spawn:
             on_spawn(proc)
-        _log(f"Started headless Isaac Sim ROS 2 controller (pid={proc.pid}); waiting for {READY_LINE} ...")
+        _log(f"Started {controller_mode} Isaac Sim ROS 2 controller (pid={proc.pid}); waiting for {READY_LINE} ...")
         deadline = time.monotonic() + ready_timeout
         while True:
             text = log_path.read_text(errors="replace") if log_path.exists() else ""
@@ -183,7 +208,7 @@ class JetsonRelayClient:
         self.worker_script = worker_script
         self.run_tag = run_tag
         self.control_timeout = float(site["jetson"].get("control_timeout_seconds", 30))
-        self.dispatch_timeout = float(site["jetson"].get("dispatch_timeout_seconds", 90))
+        self.dispatch_timeout = max(float(site["jetson"].get("dispatch_timeout_seconds", 90)), 120.0)
         self.usable = True
         j = site["jetson"]
         self.ssh_target = f"{j['ssh_user']}@{j['ssh_host']}"
@@ -652,6 +677,7 @@ def main() -> int:
         default=os.environ.get("LEASE_ACCEPTANCE_SITE", "/home/nuc/secure-leasing-workstation/config/site.json"),
     )
     parser.add_argument("--scope-mask", type=int, choices=(1, 3), default=3)
+    parser.add_argument("--controller-mode", choices=("headless", "visual", "headless-snapshots"), default="headless")
     parser.add_argument("--operations", default="0", help="Comma-separated op indices, e.g. '0' for Move A or '0,1' for A+B")
     args = parser.parse_args()
 
@@ -668,8 +694,8 @@ def main() -> int:
     controller_proc = None
     relay = None
     try:
-        # 1. Start headless Isaac Sim ROS 2 controller
-        controller_proc, ctrl_log = _start_controller(site, run_dir)
+        controller_proc, ctrl_log = _start_controller(site, run_dir, controller_mode=args.controller_mode,
+                                                     snapshot_file=run_dir / "latest.jpg")
 
         # 2. Launch Aztec-free Jetson TA + ROS 2 relay container
         worker_script = REPO_ROOT / "concordium" / "py" / "jetson_relay_worker.py"
@@ -780,7 +806,7 @@ def main() -> int:
             _log("Cleaning up Jetson relay container ...")
             relay.close()
         if controller_proc is not None:
-            _log("Stopping headless Isaac Sim controller ...")
+            _log("Stopping Isaac Sim controller ...")
             _stop_controller(controller_proc)
 
 

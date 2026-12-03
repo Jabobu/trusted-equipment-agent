@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import sys
 import signal
 import tempfile
 import time
+from threading import Lock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 PROXY = "https://wallet-proxy.testnet.concordium.com"
 NETWORK = "ccd:4221332d34e1694168c2a0c0b3fd0f27"
+MAX_SNAPSHOT = 256 * 1024
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -30,10 +33,72 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def validate_jpeg(data):
+    invalid = ValueError("invalid or oversized JPEG snapshot")
+    if len(data) > MAX_SNAPSHOT or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+        raise invalid
+    pos = 2
+    frame = scan = in_scan = False
+    while pos < len(data):
+        if in_scan:
+            pos = data.find(b"\xff", pos)
+        if pos < 0 or data[pos] != 0xff:
+            raise invalid
+        while data[pos] == 0xff:  # EOI guarantees a final non-FF byte.
+            pos += 1
+        marker = data[pos]
+        pos += 1
+        if in_scan and (marker == 0 or 0xd0 <= marker <= 0xd7):
+            continue  # Stuffed FF or restart marker inside entropy-coded data.
+        in_scan = False
+        if marker == 0xd9:
+            if scan and pos == len(data):
+                return
+            raise invalid
+        length = int.from_bytes(data[pos:pos + 2], "big")
+        if length < 2 or pos + length > len(data) - 2:
+            raise invalid
+        if 0xc0 <= marker <= 0xc3:
+            if (frame or length < 11 or length != 8 + 3 * data[pos + 7]
+                    or data[pos + 3:pos + 5] == b"\0\0" or data[pos + 5:pos + 7] == b"\0\0"):
+                raise invalid
+            frame = True
+        elif marker == 0xda:
+            if not frame or length < 8 or length != 6 + 2 * data[pos + 2]:
+                raise invalid
+            scan = in_scan = True
+        elif marker not in (0xc4, 0xcc, 0xdb, 0xdd, 0xfe) and not 0xe0 <= marker <= 0xef:
+            raise invalid
+        pos += length
+    raise invalid
+
+
+def validate_token(token):
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
+        raise ValueError("RELAY_TOKEN must contain only printable non-whitespace ASCII")
+    return token
+
+
+def error_summary(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"{type(exc).__name__} (HTTP {exc.code:d})"
+    return type(exc).__name__
+
+
+def put_snapshot(url, jpeg_bytes, token):
+    validate_jpeg(jpeg_bytes)
+    req = urllib.request.Request(url, data=jpeg_bytes, method="PUT", headers={
+        "Content-Type": "image/jpeg", "Authorization": "Bearer " + validate_token(token),
+        "User-Agent": "trusted-equipment-agent-relay/1.0",
+    })
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=10):
+        pass  # urllib raises for unsuccessful responses and redirects.
+
+
 def request_json(url, body=None, token=None):
     headers = {"Content-Type": "application/json", "User-Agent": "trusted-equipment-agent-relay/1.0"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
+    if token is not None:
+        headers["Authorization"] = "Bearer " + validate_token(token)
     req = urllib.request.Request(url, headers=headers, data=json.dumps(body).encode() if body is not None else None)
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=20) as response:
         data = response.read(262145)
@@ -106,16 +171,33 @@ class ControllerGroup:
         return 1
 
 
+def upload_snapshot(path, endpoint, token, saved_digest):
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read(MAX_SNAPSHOT + 1)
+    except FileNotFoundError:
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != saved_digest:
+        put_snapshot(endpoint + "/snapshot", data, token)
+        return digest
+    return None
+
+
 class Lab:
-    def __init__(self, site, folder, db):
+    def __init__(self, site, folder, db, controller_mode="headless"):
         import step1_proof_of_life as hardware
         self.hardware = hardware
         self.site, self.folder, self.db = site, folder, db
+        self.controller_mode = controller_mode
+        self.db_lock = Lock()
+        db.execute("CREATE TABLE IF NOT EXISTS snapshot_upload (endpoint TEXT PRIMARY KEY, digest TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS recovery (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, result TEXT)")
         row = db.execute("SELECT data FROM recovery WHERE id=1").fetchone()
         self.state = json.loads(row[0]) if row else {"pending_command": None, "unsent_results": []}
         self.controller = self.relay = self.lease = None
+        self.snapshot_future = None
         self.fault = False
         if self.state.get("controller"):
             owned = ControllerGroup(self.state["controller"])
@@ -123,7 +205,7 @@ class Lab:
                 self.controller = owned
 
     def checkpoint(self, result=None):
-        with self.db:
+        with self.db_lock, self.db:
             if result is not None:
                 self.db.execute("INSERT OR REPLACE INTO commands VALUES (?, ?)", (result["command_id"], json.dumps(result)))
             self.db.execute("INSERT OR REPLACE INTO recovery VALUES (1, ?)", (json.dumps(self.state),))
@@ -140,23 +222,49 @@ class Lab:
         self.relay.start()
         self.reconcile()
         self.fault = False
+        if self.controller is None or self.controller.poll() is not None or self.state.get("controller_starting"):
+            self.stop_controller()
         if self.state["unsent_results"]:
             return
-        if self.controller and self.state.get("controller_starting"):
-            self.hardware._stop_controller(self.controller)
-            self.controller = None
         if self.controller is None:
             if self.state.get("run_nonce_hex") and not self.state.get("terminal_receipt"):
                 # A new simulator cannot stand in for the scene that performed Move A.
                 return
             run = Path(tempfile.mkdtemp(dir=self.folder))
+            snapshot_file = run / "latest.jpg"
             def record_process(proc):
-                self.state.update(controller=ControllerGroup.identify(proc.pid), controller_starting=True)
+                self.state.update(controller=ControllerGroup.identify(proc.pid), controller_starting=True,
+                                  snapshot_file=str(snapshot_file))
                 self.checkpoint()
 
-            self.controller, _ = self.hardware._start_controller(self.site, run, record_process)
+            try:
+                self.controller, _ = self.hardware._start_controller(self.site, run, record_process,
+                    controller_mode=self.controller_mode, snapshot_file=snapshot_file)
+            except BaseException:
+                # _start_controller tears down its process on an unsuccessful launch.
+                self.stop_controller()
+                raise
             self.state["controller_starting"] = False
             self.checkpoint()
+
+    def sync_snapshot(self, endpoint, token, executor):
+        try:
+            if self.snapshot_future is not None:
+                if not self.snapshot_future.done():
+                    return
+                completed, self.snapshot_future = self.snapshot_future, None
+                digest = completed.result()
+                if digest is not None:
+                    with self.db_lock, self.db:
+                        self.db.execute("INSERT OR REPLACE INTO snapshot_upload VALUES (?, ?)", (endpoint, digest))
+            path = self.state.get("snapshot_file")
+            if not path:
+                return
+            with self.db_lock:
+                saved = self.db.execute("SELECT digest FROM snapshot_upload WHERE endpoint=?", (endpoint,)).fetchone()
+            self.snapshot_future = executor.submit(upload_snapshot, path, endpoint, token, saved[0] if saved else None)
+        except Exception as exc:
+            print(f"Snapshot upload warning: {error_summary(exc)}", file=sys.stderr, flush=True)
 
     def inspect(self):
         return self.relay.call({"op": "status"})["ta"]
@@ -196,6 +304,13 @@ class Lab:
         if cmd and cmd["type"] != "close" and len(s["receipts"]) == (2 if cmd["move"] == "A" else 3):
             self.finish_command()
 
+    def stop_controller(self):
+        if self.controller and self.controller.poll() is None:
+            self.hardware._stop_controller(self.controller)
+        self.controller = None
+        self.state.update(controller=None, controller_starting=False, snapshot_file=None)
+        self.checkpoint()
+
     def stop(self, *, restart=False, inspect=True):
         if self.relay:
             try:
@@ -207,12 +322,11 @@ class Lab:
             finally:
                 self.relay.close()
                 self.relay = self.lease = None
-        if restart or not self.state.get("job_id") or self.state.get("terminal_receipt"):
-            if self.controller and self.controller.poll() is None:
-                self.hardware._stop_controller(self.controller)
-            self.controller = None
-            self.state["controller"] = None
-        self.checkpoint()
+        if (restart or not self.state.get("job_id") or self.state.get("terminal_receipt")
+                or self.controller is None or self.controller.poll() is not None):
+            self.stop_controller()
+        else:
+            self.checkpoint()
 
     def finish_command(self):
         s = self.state
@@ -283,7 +397,7 @@ class Lab:
 def serve(lab, origin, robot, token):
     endpoint = origin + "/internal/robots/" + robot
     future = None
-    with ThreadPoolExecutor(max_workers=1) as executor:
+    with ThreadPoolExecutor(max_workers=1) as executor, ThreadPoolExecutor(max_workers=1) as snapshots:
         while True:
             delay = 2
             try:
@@ -311,7 +425,10 @@ def serve(lab, origin, robot, token):
                 except (OSError, RuntimeError, ValueError):
                     lab.stop(inspect=False)
                     raise
-                ready = bool(not lab.fault and lab.controller and lab.controller.poll() is None)
+                live = bool(lab.controller and not lab.state.get("controller_starting") and lab.controller.poll() is None)
+                if live:
+                    lab.sync_snapshot(endpoint, token, snapshots)
+                ready = live and not lab.fault
                 reply = request_json(endpoint + "/poll", dict(ta_state=state, controller_ready=ready), token)
                 delay = reply["next_poll_ms"] / 1000
                 cmd = reply["command"]
@@ -325,8 +442,8 @@ def serve(lab, origin, robot, token):
                         if cmd["type"] == "open_and_move":
                             verify_payment(cmd, origin, robot)
                         future = executor.submit(lab.execute, cmd)
-            except (OSError, ValueError, RuntimeError) as exc:
-                print(f"Relay poll: {exc}", file=sys.stderr, flush=True)
+            except (OSError, ValueError, RuntimeError, http.client.HTTPException) as exc:
+                print(f"Relay poll: {error_summary(exc)}", file=sys.stderr, flush=True)
             time.sleep(delay)
 
 
@@ -344,18 +461,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", default=os.getenv("LEASE_ACCEPTANCE_SITE", "/home/nuc/secure-leasing-workstation/config/site.json"))
     parser.add_argument("--robot", default="cell-1")
+    modes = ("visual", "headless-snapshots", "headless")
+    parser.add_argument("--controller-mode", choices=modes, default=os.getenv("CONTROLLER_MODE",
+                        "visual" if os.getenv("DISPLAY") else "headless-snapshots"))
     args = parser.parse_args()
+    if args.controller_mode not in modes:
+        parser.error("invalid CONTROLLER_MODE")
     origin = os.environ["SERVER_URL"].rstrip("/")
     parsed = urllib.parse.urlsplit(origin)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.path or
             parsed.query or parsed.fragment or not re.fullmatch(r"[\w-]{1,64}", args.robot)):
         parser.error("expected an HTTPS Worker origin and robot ID")
-    token = os.environ["RELAY_TOKEN"]
+    try:
+        token = validate_token(os.getenv("RELAY_TOKEN"))
+    except ValueError as exc:
+        parser.error(str(exc))
     folder = REPO_ROOT / "concordium/data/relay" / args.robot
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.umask(0o077)
     with recovery_db(folder) as db:
-        lab = Lab(json.loads(Path(args.site).read_text()), folder, db)
+        lab = Lab(json.loads(Path(args.site).read_text()), folder, db, controller_mode=args.controller_mode)
 
         def terminate(*_):
             raise KeyboardInterrupt
