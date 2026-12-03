@@ -96,9 +96,15 @@ export async function registryCommand(command, c) {
     const identity = { owner_account: address(owner), agent_wallet: walletAddress ?? owner };
     const built = tokenId != null ? await call('build_agent_badge', { ...identity, token_id: tokenId,
       card_json: (await cardBytes(c.cardFile)).toString('utf8') }) :
-      await call('build_agent_card', { ...identity, name: 'Lease Execution Report Provider',
-        description: 'Verifiable Jetson equipment lease execution reports', agent_uri: uri,
-        skills: [{ id: 'execution-report', name: 'Execution report', description: 'Serve a verified V1 receipt chain' }] });
+      await call('build_agent_card', { ...identity, name: 'Trusted Equipment Leasing Agent',
+        description: 'Exclusive Jetson OP-TEE + Isaac Sim robot cell sessions and verifiable execution reports with Concordium x402 payments',
+        agent_uri: uri,
+        skills: [
+          { id: 'robot-session', name: 'Exclusive robot session',
+            description: 'Reserve cell-1, pay once via sponsored Concordium x402, execute Move A and Move B in Isaac Sim enforced by Jetson OP-TEE, and verify hardware ReceiptV2 chains' },
+          { id: 'execution-report', name: 'Execution report',
+            description: 'Serve a verified V1 hardware attestation and ReceiptV2 chain' },
+        ] });
     const bytes = built.agent_card_json;
     check(typeof bytes === 'string' && sha256(bytes).toString('hex') === hashHex(built.metadata_hash_hex),
       'Registry returned inconsistent canonical card bytes');
