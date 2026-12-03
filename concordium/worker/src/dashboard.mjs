@@ -1,26 +1,52 @@
-const html = price => `<!doctype html>
+const html = (price, origin, badge) => {
+  const inspectPrompt = `Inspect ${origin} on Concordium testnet. Verify badge #1655 and the pinned Agent Card through Concordium’s public registry. Read /v1/robots/cell-1/status, choose a completed session, and fetch /v1/robots/cell-1/sessions/{session_id}. Tell me how much the buyer paid, which moves completed, and whether the session has a terminal receipt. This is read-only. Spend 0 CCD.`;
+  const rentPrompt = `Follow ${origin}/agent-guide.md on Concordium testnet. Verify badge #1655 (${badge}) and the pinned Agent Card before spending. Spend at most ${price} test CCD from my configured testnet wallet to rent Move A only (rent --scope 1), then close the session (close --session <id>), and return the finalized transaction URL and Jetson OP-TEE terminal receipt hash.`;
+  return `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cell 01 · Robot sessions</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#111815;color:#eeefe8;font:16px/1.55 "DM Sans",system-ui,sans-serif}
 main{max-width:1060px;margin:auto;padding:4vh clamp(18px,4vw,56px)}header,section,article{border-bottom:1px solid #49554c;padding:24px 0}
-header,.pair{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
+header,.pair,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
 a{color:#b5f68c}h1{font:500 clamp(42px,7vw,82px)/1.1 Georgia,serif;letter-spacing:-.05em;margin:32px 0 8px}
-h2{font-size:21px;margin:0 0 12px}p,figure{margin:8px 0}small,dt,figcaption{color:#b2bfb6}strong{font-weight:550}
+h2{font-size:21px;margin:0 0 12px}h3{font-size:17px;margin:18px 0 8px}p,figure{margin:8px 0}small,dt,figcaption{color:#b2bfb6}strong{font-weight:550}
 .pill{display:inline-block;margin:0 8px;padding:4px 12px;background:#2d4034;color:#d3f7bc;border-radius:24px}
 .grid{display:grid;grid-template-columns:3fr 2fr;gap:32px}article{min-width:0}dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px}dd{margin:0;overflow-wrap:anywhere}code,li{overflow-wrap:anywhere}
 #frame{aspect-ratio:4/3;background:#202c25;border:1px solid #425348;display:grid;place-items:center;color:#a8b7ad}img{width:100%;height:100%;object-fit:contain}
 ol{padding-left:1.4em}li{padding:6px 0}li code{display:block;color:#b7c4bc;font-size:12px}
+.card{background:#18221d;border:1px solid #394a3f;border-radius:10px;padding:16px;margin:12px 0}
+.prompt{background:#111815;border:1px solid #304036;border-radius:8px;padding:12px;margin:10px 0;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#dce5df;white-space:pre-wrap;overflow-wrap:anywhere}
+button{background:#2d4034;color:#d3f7bc;border:1px solid #597c65;border-radius:8px;padding:8px 14px;font:500 14px/1.2 inherit;cursor:pointer}
+button:hover{background:#385141;border-color:#b5f68c}
 @media(max-width:680px){.grid{display:block}main{padding-top:4px}.pair{justify-content:flex-start}}
-</style><main><header><strong>Equipment leasing / Testnet</strong><a href="https://agent-registry-mcp.concordium.com/v1/badge-check/JyP9W8fzBUqMm3agL4cpQ">Verified by Concordium · #1655 ↗</a></header>
+</style><main><header><strong>Equipment leasing / Testnet</strong><a href="https://agent-registry-mcp.concordium.com/v1/badge-check/${badge}">Verified by Concordium · #1655 ↗</a></header>
 <h1>Robot cell 01</h1><p>${price} test CCD · network fee paid by sponsor</p><small>Estimated payment finality ~10 seconds</small>
 <section class="pair"><span>Booking State <b class="pill" id="state">Connecting</b></span><span>Rig Health <b class="pill" id="health">Connecting</b></span></section>
 <div class="grid"><article><h2>Active session</h2><div id="active"></div><ol id="moves"></ol></article>
 <article><h2>Lab snapshot</h2><figure><div id="frame">Awaiting first snapshot</div><figcaption id="stamp"></figcaption></figure></article></div>
+<section id="agent-panel"><h2>Use with your agent</h2>
+<div class="card"><div class="row"><strong>Inspect with your agent · 0 CCD</strong><button type="button" id="copy-inspect">Copy inspection prompt</button></div>
+<small>Works anytime — even while the rig is offline or occupied.</small>
+<pre class="prompt" id="inspect-prompt">${inspectPrompt}</pre></div>
+<div class="card"><div class="row"><strong>Rent with an agent · ${price} test CCD</strong><span><button type="button" id="copy-rent">Copy rental prompt</button> <a href="/agent-guide.md">Buyer guide (/agent-guide.md) ↗</a></span></div>
+<small>Requires a funded Concordium testnet wallet with an explicit ${price} test CCD spend cap (Move A via <code>rent --scope 1</code>, then <code>close --session &lt;id&gt;</code>).</small>
+<pre class="prompt" id="rent-prompt">${rentPrompt}</pre></div>
+</section>
 <section><h2>Recent sessions</h2><ol id="recent"></ol></section></main>
 <script>
 const el=id=>document.getElementById(id), tag=(name,text)=>{const n=document.createElement(name);n.textContent=text;return n};
-let requestedStamp,displayedStamp,displayedKind,timer,running=false,executing=false;
+let requestedStamp,displayedStamp,displayedKind,timer,running=false,pollDelay=12000;
+function wireCopy(btnId,srcId){
+ const btn=el(btnId),src=el(srcId);
+ if(!btn||!src)return;
+ const label=btn.textContent;
+ btn.onclick=async()=>{
+  try{await navigator.clipboard.writeText(src.textContent);btn.textContent='Copied ✓';setTimeout(()=>{btn.textContent=label},1800)}
+  catch{btn.textContent='Select & copy manually';setTimeout(()=>{btn.textContent=label},2000)}
+ };
+}
+wireCopy('copy-inspect','inspect-prompt');
+wireCopy('copy-rent','rent-prompt');
 function snapshot(stamp,kind){
  if(!stamp||requestedStamp===stamp)return;
  requestedStamp=stamp;
@@ -55,13 +81,14 @@ async function poll(){
   el('active').replaceChildren(s?details(s):tag('p','No active session.'));
   el('moves').replaceChildren(...(s?.moves||[]).map(m=>{const li=tag('li','Move '+m.move+' · '+m.state+(m.verdict?' · SceneChecker '+m.verdict:''));if(m.receipt_hash)li.append(tag('code','ReceiptV2 '+m.receipt_hash));return li}));
   el('recent').replaceChildren(...(data.recent_sessions.length?data.recent_sessions.map(s=>{const li=tag('li','Completed');li.append(details(s));return li}):[tag('li','No completed sessions.')]));
-  executing=s?.motion_state==='executing';
+  pollDelay=s?.motion_state==='executing'?1000:(s||data.booking_state!=='AVAILABLE'?3000:12000);
   snapshot(data.snapshot_at,data.snapshot_kind);
- }catch{el('health').textContent='Status unavailable';el('state').textContent='Unknown'}
- finally{running=false;if(document.visibilityState==='visible')timer=setTimeout(poll,executing?1000:3000)}
+ }catch{el('health').textContent='Status unavailable';el('state').textContent='Unknown';pollDelay=12000}
+ finally{running=false;if(document.visibilityState==='visible')timer=setTimeout(poll,pollDelay)}
 }
 document.addEventListener('visibilitychange',poll);poll();
 </script></html>`;
-export function dashboard(priceMicroCcd) {
-  return new Response(html((Number(priceMicroCcd) / 1e6).toLocaleString('en-US', { maximumFractionDigits: 6 })), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
+};
+export function dashboard(priceMicroCcd, origin = 'https://trusted-equipment-agent.jabobu.workers.dev', badge = 'JyP9W8fzBUqMm3agL4cpQ') {
+  return new Response(html((Number(priceMicroCcd) / 1e6).toLocaleString('en-US', { maximumFractionDigits: 6 }), origin, badge), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
 }

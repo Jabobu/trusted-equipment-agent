@@ -8,6 +8,7 @@ export { buildPurchaseTerms, expectedMemoHex } from './worker-payment.mjs';
 import { handleRobotRoutes } from './robot-booking.mjs';
 export { RobotBookingDO } from './robot-booking.mjs';
 import { dashboard } from './dashboard.mjs';
+import { agentGuide } from './agent-guide.mjs';
 
 async function verifyReportPayment(base, transaction, record, fetchImpl) {
   const { origin } = record.commitment;
@@ -220,7 +221,10 @@ export async function handleRequest(request, env, { fetchImpl = fetch } = {}) {
   const reports = buildReportsMap();
 
   try {
-    if (url.pathname === '/' && request.method === 'GET') return dashboard(priceMicroCcd);
+    if (url.pathname === '/' && request.method === 'GET') return dashboard(priceMicroCcd, origin, badgeTokenAddress);
+    if (url.pathname === '/agent-guide.md' && request.method === 'GET') {
+      return agentGuide(origin, priceMicroCcd, payTo, feePayer, badgeTokenAddress);
+    }
     if (/^\/(?:v1|internal)\/robots\//.test(url.pathname)) return await handleRobotRoutes(request, env, { fetchImpl });
     if (request.method !== 'GET') return jsonResponse(405, { error: 'GET required' });
 

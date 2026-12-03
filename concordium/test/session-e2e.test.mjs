@@ -173,6 +173,16 @@ test('relay credentials, bounded JPEG storage, public dashboard and immutable ca
   assert.equal((await upload(image)).status, 200);
   assert.deepEqual(new Uint8Array(await (await s.req(base + 'snapshot.jpg')).arrayBuffer()), image);
   assert.match(await (await s.req('/')).text(), /#1655/);
+  assert.match(await (await s.req('/')).text(), /Copy inspection prompt/);
+  assert.match(await (await s.req('/')).text(), /\/agent-guide\.md/);
+  const guideRes = await s.req('/agent-guide.md');
+  assert.equal(guideRes.status, 200);
+  assert.match(guideRes.headers.get('content-type'), /text\/markdown/);
+  const guideText = await guideRes.text();
+  assert.match(guideText, /#1655/);
+  assert.match(guideText, /rent --scope 1/);
+  assert.match(guideText, /close --session/);
+  assert.match(guideText, /0\.01 test CCD/);
   assert.ok(!JSON.stringify(await s.json('/.well-known/agent-card.json')).includes('booking_state'));
 });
 
@@ -225,18 +235,19 @@ test('dashboard follows motion cadence and swaps only the newest loaded snapshot
     },
   };
   let timer;
-  const status = { active_session: null, snapshot_at: 1000, snapshot_kind: 'checked', recent_sessions: [] };
+  const status = { booking_state: 'AVAILABLE', active_session: null, snapshot_at: 1000, snapshot_kind: 'checked', recent_sessions: [] };
   await runInNewContext(script, {
     document, Image: class { constructor() { images.push(this); } },
     fetch: async url => { assert.equal(url, base + 'status'); return Response.json(status); },
     clearTimeout() {}, setTimeout(poll, delay) { timer = { poll, delay }; },
   });
-  assert.equal(timer.delay, 3000);
+  assert.equal(timer.delay, 12000);
   const frame = document.getElementById('frame'), stamp = document.getElementById('stamp');
   assert.equal(frame.child, undefined);
   images[0].onload();
   assert.equal(frame.child, images[0]);
   assert.match(stamp.textContent, /^Checked frame · /);
+  status.booking_state = 'IN_USE';
   status.active_session = { motion_state: 'executing' };
   status.snapshot_kind = 'preview';
   status.snapshot_at++;

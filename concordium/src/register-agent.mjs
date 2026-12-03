@@ -99,6 +99,7 @@ export async function registryCommand(command, c) {
       await call('build_agent_card', { ...identity, name: 'Trusted Equipment Leasing Agent',
         description: 'Exclusive Jetson OP-TEE + Isaac Sim robot cell sessions and verifiable execution reports with Concordium x402 payments',
         agent_uri: uri,
+        documentation_url: new URL('/agent-guide.md', httpUrl(c.serverUrl)).href,
         skills: [
           { id: 'robot-session', name: 'Exclusive robot session',
             description: 'Reserve cell-1, pay once via sponsored Concordium x402, execute Move A and Move B in Isaac Sim enforced by Jetson OP-TEE, and verify hardware ReceiptV2 chains' },
