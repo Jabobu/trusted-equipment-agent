@@ -229,9 +229,13 @@ def _run(args, app, viewport, visual_runtime):
             from isaacsim.core.utils.viewports import set_camera_view
             from tools.scene_visual import VisualGuard
 
-            # Keep the capture at the calibrated resolution when the window is resized.
+            # Keep the capture at the calibrated resolution and flush to top-left
+            # before VisualGuard arms (moving the inner window later trips the guard).
             viewport.viewport_widget.expand_viewport = False
             viewport.viewport_widget.resolution = tuple(camera["resolution"])
+            if hasattr(viewport, "position_x") and hasattr(viewport, "position_y"):
+                viewport.position_x = 0
+                viewport.position_y = 0
             set_camera_view(eye=camera["eye_m"], target=camera["target_m"])
             visual_guard = VisualGuard(app, backend, scene, viewport)
             backend._visual_guard = visual_guard
@@ -314,7 +318,7 @@ def main():
         parser.error("visual mode requires DISPLAY")
     args.output.mkdir(parents=True, exist_ok=False)
     options = dict(headless=not visual, fast_shutdown=True, multi_gpu=False, disable_viewport_updates=False,
-                   width=1200, height=900, enable_crashreporter=False)
+                   width=1200, height=900, window_width=1200, window_height=900, enable_crashreporter=False)
     app = viewport = visual_runtime = None
     code = 1
     try:
