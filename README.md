@@ -1,4 +1,40 @@
-# Accountable equipment leasing
+# Trusted Equipment Leasing Agent (Concordium Trusted Agents)
+
+> **Concordium Trusted Agents Hackathon Submission** — Built on top of the [Accountable Equipment Leasing V1](https://github.com/Jabobu/accountable-equipment-leasing) Jetson OP-TEE + Isaac Sim architecture (all V1 paths `aztec/`, `runtime/`, `protocol/`, `lab/`, `tests/` are preserved untouched; all Concordium additions live under [`concordium/`](concordium/) and [`docs/CONCORDIUM_GO_LIVE_PLAN.md`](docs/CONCORDIUM_GO_LIVE_PLAN.md)).
+
+An autonomous buyer agent discovers a hardware-enforced robot cell (`cell-1`), verifies the operator's **Verified by Concordium** CIS-8004 badge via Concordium's hosted MCP, pays once via **sponsored Concordium x402** (`0.01 test CCD · network fee paid by sponsor`), gains exclusive access coordinated by a **Cloudflare Workers SQLite Durable Object**, executes **Move A** and **Move B** in **NVIDIA Isaac Sim 6.0** enforced by a real **NVIDIA Jetson Orin Nano OP-TEE Trusted Application**, watches live 1 fps progress in the browser, and verifies the resulting hardware-signed **`ReceiptV2`** + **`PlatformAttestationV1`** chain.
+
+### Live Testnet Deployment & On-Chain Proof
+
+- **Live Dashboard:** https://trusted-equipment-agent.jabobu.workers.dev/
+- **Pinned CIS-8004 Agent Card (`d239d3d0...`):** https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json
+- **Hosted Concordium Badge Check (`VALID`, token `#1655`):** https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ
+- **CIS-8004 Mint Tx (`12802,0`, token `#1655`):** https://ccdexplorer.io/testnet/transaction/b878776ea9953f734f4fbad7f19c8062342c486705e753576de579a3234cb07a
+- **CIS-8004 Card Pin Tx (`setAgentURI`):** https://ccdexplorer.io/testnet/transaction/2277d6248b901f3e7815bf96a845413cf0a019aa61881d3d5178ed4f371aa93f
+- **Live Paid Visual Robot Session Tx (Moves A + B + Close):** https://ccdexplorer.io/testnet/transaction/a058fbd187cf98bac81a1ca1f89d55411bb35eaae8059409fb3f8c9094effda7
+- **Live Paid Execution Report Tx:** https://ccdexplorer.io/testnet/transaction/5cfba96291fd45022956b3f9b34aeb70bec8c1467aa7b0e4a16bd0555d2563f1
+
+```mermaid
+flowchart LR
+  Buyer["Buyer Agent CLI<br/>(badge check + x402 + verifier)"] -->|"1. Check badge #1655"| MCP["Concordium Agent Registry MCP<br/>(CIS-8004 12802,0)"]
+  Buyer -->|"2. Reserve / Pay / Move A,B / Close"| Worker["Cloudflare Worker + RobotBookingDO<br/>(exclusive lock + live dashboard)"]
+  Worker -->|"3. Verify & Settle (0 buyer gas)"| Fizzl["Concordium x402 Facilitator<br/>+ Testnet"]
+  Relay["Outbound Lab Relay (NUC)<br/>(zero inbound ports + 1 fps XRes preview)"] -->|"4. Adaptive HTTPS poll + snapshots"| Worker
+  Relay -->|"5. Verify finality"| Proxy["Concordium Testnet Wallet Proxy"]
+  Relay -->|"6. Open lease + co-sign ReceiptV2"| Jetson["Jetson Orin Nano OP-TEE TA<br/>(877663a7-...)"]
+  Jetson <-->|"7. Signed ROS 2 over Ethernet"| Isaac["Isaac Sim 6.0 + VisualGuard<br/>(Move A / Move B, 0 extra steps)"]
+```
+
+- **Quickstart & Full Documentation:** [`concordium/README.md`](concordium/README.md) · [`concordium/SESSION_SPEC.md`](concordium/SESSION_SPEC.md) · [`concordium/DEMO_SCRIPT.md`](concordium/DEMO_SCRIPT.md) · [`docs/CONCORDIUM_GO_LIVE_PLAN.md`](docs/CONCORDIUM_GO_LIVE_PLAN.md)
+- **Run All Automated Checks (62 Node + 29 Python tests, zero funded accounts needed):**
+  ```sh
+  npm --prefix concordium ci
+  npm --prefix concordium test
+  ```
+
+---
+
+## Upstream V1 Architecture: Accountable Equipment Leasing
 
 An architecture for leasing a piece of equipment so that both sides can check what happened. An equipment owner (the **provider**) rents a verified unit to a **customer** for one job. The customer can be a person or a software agent acting within a budget. The customer pays only for work they have checked and accepted. The provider is paid for every operation the customer accepted, even if the customer later disappears. Neither side has to trust the other's word. Secure hardware on the equipment and a private blockchain payment channel enforce it.
 

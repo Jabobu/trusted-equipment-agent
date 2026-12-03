@@ -94,20 +94,43 @@ For a settled purchase created before memo commitments, the buyer recognizes its
 
 Run the Worker from `concordium/worker` with the SQLite bindings and migrations in
 `wrangler.jsonc`. Configure `PAY_TO`, `FEE_PAYER`, `BADGE_TOKEN_ADDRESS` and
-the `RELAY_TOKEN` Worker secret. The dashboard is at `/`. The live booking
-and rig status are available at `/v1/robots/cell-1/status`.
+the `RELAY_TOKEN` Worker secret. The live dashboard is at `/` (`https://trusted-equipment-agent.jabobu.workers.dev/`),
+and live booking/rig status is at `/v1/robots/cell-1/status`.
+
+### Live Testnet Deployment
+
+| Resource | Live Testnet Value |
+| --- | --- |
+| Dashboard & API | https://trusted-equipment-agent.jabobu.workers.dev/ |
+| Pinned Agent Card | https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json (`d239d3d0...`) |
+| Verified Badge (`#1655`, `VALID`) | https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ |
+| CIS-8004 Mint Tx (`12802,0`) | https://ccdexplorer.io/testnet/transaction/b878776ea9953f734f4fbad7f19c8062342c486705e753576de579a3234cb07a |
+| CIS-8004 Card Pin Tx (`setAgentURI`) | https://ccdexplorer.io/testnet/transaction/2277d6248b901f3e7815bf96a845413cf0a019aa61881d3d5178ed4f371aa93f |
+| Live Paid Visual Session Tx (A + B + Close) | https://ccdexplorer.io/testnet/transaction/a058fbd187cf98bac81a1ca1f89d55411bb35eaae8059409fb3f8c9094effda7 |
+| Live Paid Execution Report Tx | https://ccdexplorer.io/testnet/transaction/5cfba96291fd45022956b3f9b34aeb70bec8c1467aa7b0e4a16bd0555d2563f1 |
+
+### Outbound Lab Relay & Visual Preview
 
 On the lab workstation, activate the Step 1 Python environment and export
 `SERVER_URL` (the HTTPS Worker origin), `PAY_TO`, `FEE_PAYER`, and the same
-`RELAY_TOKEN`. Run `python py/lab_relay.py` from `concordium/`. The relay uses
-the Step 1 site configuration, Jetson SSH connection and headless controller.
-The relay checks the testnet wallet proxy independently. Its mode-0600
-`data/relay/cell-1/commands.sqlite` contains the lease signing key, confirmed
-receipts, pending command and results awaiting delivery. On restart it checks
-the job and receipt against the TA. A confirmed session can continue with its
-original controller. An uncertain dispatch stays blocked for inspection. The
-relay delivers the terminal receipt before replacing the controller. A fresh
-ready heartbeat enables the next reservation.
+`RELAY_TOKEN`. Run `python py/lab_relay.py --controller-mode visual` from `concordium/`
+(or `--controller-mode headless-snapshots` / `headless` when no X11 `DISPLAY` is attached).
+
+- **Visual viewport (`py/visual_ros2_server.py`):** Launches Isaac Sim 6.0 with the pinned
+  restricted `VisualGuard` (zero modification to the pinned scene checkout) and captures
+  checked RGB JPEGs (`<= 256 KB`, `physics_advanced: false`) before `PRC_ROS_READY` and
+  after each completed move.
+- **1 fps live preview (`py/window_preview.py`):** During Move A / Move B only, captures the
+  kernel-authenticated (`libXRes`) Isaac Sim X11 window via a pinned XComposite pixmap and
+  GStreamer at 640×480 @ 1 fps outside Isaac Sim. Uploads are single-flight and tagged with
+  monotonic `X-Snapshot-Seq` + `X-Snapshot-Kind` (`preview` vs `checked`) so a delayed preview
+  can never overwrite the authoritative post-move checked frame.
+- **Crash recovery:** The relay checks the testnet wallet proxy independently. Its mode-0600
+  `data/relay/cell-1/commands.sqlite` stores the lease signing key, confirmed receipts,
+  pending command, snapshot sequence, and results awaiting delivery. On restart it reconciles
+  against the Jetson TA before accepting new work.
+
+See [`DEMO_SCRIPT.md`](DEMO_SCRIPT.md) for the ≤3-minute live demo walkthrough.
 
 In the buyer environment, set the registered Worker origin, badge and wallet
 as for the report buyer. Run these commands from `concordium/` with Node 24.
