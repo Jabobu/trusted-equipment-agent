@@ -6,6 +6,7 @@ const legacyKey = 'cell1_browser_session_v1';
 const sessions = '/v1/robots/cell-1/sessions';
 const genesis = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value);
+const addresses = value => (Array.isArray(value) ? value : [value]).filter(a => typeof a === 'string' && a.length);
 
 const readSessions = () => JSON.parse(localStorage.getItem(storageKey) || '{}');
 
@@ -25,6 +26,7 @@ export async function browserCheckout(panel) {
   const el = id => panel.querySelector('#' + id);
   const note = text => { el('checkout-message').textContent = text; };
   let account, saved, detail, canContinue = false, busy = false, refreshing = false;
+  let accounts = [], walletRevision = 0, checkedWallet = false, boundWallet;
   try {
     const legacy = JSON.parse(localStorage.getItem(legacyKey));
     if (legacy?.session_id) {
@@ -58,14 +60,19 @@ export async function browserCheckout(panel) {
 
   function render() {
     const inUse = detail?.booking_state === 'IN_USE';
-    el('wallet-account').textContent = account || '';
+    const picker = accounts.length > 1;
+    el('wallet-account').textContent = picker ? '' : account || '';
+    el('wallet-account-picker').hidden = !picker;
+    el('wallet-account-select').value = account || '';
+    el('wallet-account-select').disabled = busy || !account;
+    el('wallet-account-help').hidden = !checkedWallet || (!!account && !selfPayer(account));
+    el('wallet-account-reason').textContent = selfPayer(account)
+      ? 'The selected provider or sponsor account cannot pay for this rental.' +
+        (accounts.some(a => !selfPayer(a)) ? ' Choose a buyer under Pay from.' : '')
+      : 'No account is connected for checkout.';
     el('wallet-install').hidden = !!window.concordium;
-    el('wallet-connect').textContent = account ? 'Switch account' : 'Connect Concordium Wallet';
+    el('wallet-connect').textContent = checkedWallet ? 'Check selected account' : 'Connect Concordium Wallet';
     el('wallet-connect').disabled = busy;
-    if (el('wallet-disconnect')) {
-      el('wallet-disconnect').hidden = !account;
-      el('wallet-disconnect').disabled = busy;
-    }
     el('rent-scope').disabled = busy || !!saved;
     el('browser-rent').disabled = busy || !account || selfPayer(account) || !panel.rigAvailable || !!saved;
     el('retry-wallet').textContent = saved?.prepared ? 'Retry wallet approval' : 'Continue checkout';
@@ -91,17 +98,74 @@ export async function browserCheckout(panel) {
       throw Error('Upgrade Concordium Wallet for Web to v2.8+ for sponsored transactions.');
   }
 
+  function setAccounts(list, selected) {
+    accounts = [...new Set(list)];
+    account = selected;
+    const options = accounts.length > 1 ? accounts.map(addr =>
+      new Option(addr + (selfPayer(addr) ? ' (provider/sponsor)' : ''), addr)) : [];
+    el('wallet-account-select').replaceChildren(...options);
+    render();
+  }
+
   async function connect() {
-    account = null;
-    if (!window.concordium) throw Error('Install Concordium Wallet for Web, then reconnect.');
-    const accounts = await window.concordium.requestAccounts();
+    const wallet = window.concordium;
+    if (!wallet) throw Error('Install Concordium Wallet for Web, then reconnect.');
+    bindWallet(wallet);
+    const revision = ++walletRevision;
+    checkedWallet = false;
+    setAccounts([]);
+    // requestAccounts returns the origin's allowlist. Legacy connect returns one prioritized address.
+    const granted = addresses(await (wallet.requestAccounts ? wallet.requestAccounts() : wallet.connect()));
+    const recent = addresses(await wallet.getMostRecentlySelectedAccount?.());
     await checkChain();
-    const list = Array.isArray(accounts) ? accounts.filter(Boolean) : [accounts].filter(Boolean);
-    if (!list.length) throw Error('Select an account in Concordium Wallet.');
-    account = list.find(a => !selfPayer(a)) ?? list[0];
-    if (selfPayer(account)) {
-      note('Connected account is the provider/sponsor wallet and cannot pay itself. Switch to a buyer testnet account in Concordium Wallet for Web, then click Switch account.');
+    if (revision !== walletRevision) return;
+    const list = [...granted, ...recent];
+    const preferred = recent.find(a => !selfPayer(a)) ?? list.find(a => !selfPayer(a));
+    checkedWallet = true;
+    setAccounts(list, preferred ?? recent[0] ?? list[0]);
+  }
+
+  async function walletEvent(payload, disconnected) {
+    const revision = ++walletRevision;
+    const previous = account;
+    const remaining = disconnected ? accounts.filter(a => payload && a !== payload) : accounts;
+    // Invalidate the payer while checking. Events must never open a wallet prompt.
+    checkedWallet = false;
+    setAccounts(remaining);
+    try {
+      const wallet = window.concordium;
+      let recent = disconnected ? remaining : addresses(payload);
+      if (wallet.getMostRecentlySelectedAccount) recent = addresses(await wallet.getMostRecentlySelectedAccount());
+      if (disconnected) recent = recent.filter(a => a !== payload);
+      if (recent.length) await checkChain();
+      if (revision !== walletRevision) return;
+      checkedWallet = true;
+      if (!recent.length) { setAccounts([]); return; }
+      const list = [...remaining, ...recent];
+      let selected = recent.find(a => !selfPayer(a)) ?? recent[0];
+      if (!disconnected && recent.includes(payload)) selected = payload;
+      if (disconnected) {
+        if (remaining.includes(previous) && !selfPayer(previous)) selected = previous;
+        else if (selfPayer(selected)) selected = list.find(a => !selfPayer(a)) ?? selected;
+      }
+      setAccounts(list, selected);
+    } catch (error) {
+      if (revision !== walletRevision) return;
+      setAccounts([]);
+      note(error.message);
     }
+  }
+
+  function bindWallet(wallet) {
+    if (!wallet || wallet === boundWallet) return;
+    boundWallet = wallet;
+    wallet.on?.('accountChanged', next => walletEvent(next, false));
+    wallet.on?.('accountDisconnected', removed => walletEvent(removed, true));
+    wallet.on?.('chainChanged', () => {
+      ++walletRevision;
+      checkedWallet = false;
+      setAccounts([]);
+    });
   }
 
   async function api(path, { secret, body, status } = {}) {
@@ -176,6 +240,7 @@ export async function browserCheckout(panel) {
   }
 
   async function checkPayer(session) {
+    if (selfPayer(session.payer)) throw Error('The provider or sponsor account cannot pay for this rental.');
     if (!account) await connect();
     checkSponsoredWallet();
     await checkChain();
@@ -185,7 +250,7 @@ export async function browserCheckout(panel) {
   async function approve(session, owner, reservedFields) {
     await checkPayer(session);
     const path = sessions + '/' + session.session_id + '/prepare';
-    const prepared = await api(path, { secret: session.secret, body: { sender: account } });
+    const prepared = await api(path, { secret: session.secret, body: { sender: session.payer } });
     if (prepared.payment_state && saved) { await applySession(prepared); return; }
     const fields = checkQuote(prepared, session, owner);
     const resource = quoteUrl(fields, await hashJson(fields));
@@ -196,12 +261,12 @@ export async function browserCheckout(panel) {
     if (prepared.expected_memo !== expected_memo || prepared.expiry !== Number(prepared.transaction.header.expiry) ||
         !prepared.receipt || !prepared.memo) throw Error('Prepared receipt verification failed.');
     await checkChain();
-    if (account !== session.payer) throw Error('Wallet account changed. Reconnect to approve.');
     const signable = toSignableSponsorTx(prepared.transaction);
     await remember({ ...session, prepared: true, expiry: prepared.expiry });
+    if (account !== session.payer) throw Error('Wallet account changed. Select the account that reserved this session to approve.');
     note('Review the sponsored transfer in Concordium Wallet.');
     let transaction;
-    try { transaction = await window.concordium.sendSponsoredTransaction(account, signable); }
+    try { transaction = await window.concordium.sendSponsoredTransaction(session.payer, signable); }
     catch {
       note('Wallet did not confirm submission (cancelled or closed). Checking on-chain status automatically — you can retry approval before the quote expires if nothing was broadcast.');
       return;
@@ -239,13 +304,12 @@ export async function browserCheckout(panel) {
     };
   }
 
-  onClick('wallet-connect', async () => { await connect(); if (!saved && !selfPayer(account)) note(''); });
-  if (el('wallet-disconnect')) {
-    onClick('wallet-disconnect', async () => {
-      account = null;
-      if (!saved) note('Disconnected. Switch accounts in Concordium Wallet for Web, then click Connect.');
-    });
-  }
+  onClick('wallet-connect', async () => { if (!saved) note(''); await connect(); });
+  el('wallet-account-select').onchange = event => {
+    if (busy || !account || !accounts.includes(event.target.value)) return;
+    account = event.target.value;
+    render();
+  };
   onClick('browser-rent', async () => {
     if (saved || !account || selfPayer(account) || !panel.rigAvailable) return;
     const payer = account;
@@ -272,15 +336,7 @@ export async function browserCheckout(panel) {
   onClick('end-session', async () => {
     await applySession(await api(sessions + '/' + saved.session_id + '/close', { secret: saved.secret, body: {} }));
   });
-  const resetAccount = () => { account = null; render(); };
-  window.concordium?.on?.('accountDisconnected', resetAccount);
-  window.concordium?.on?.('accountChanged', next => {
-    account = typeof next === 'string' && next ? next : null;
-    if (selfPayer(account)) note('Connected account is the provider/sponsor wallet and cannot pay itself. Switch to a buyer testnet account in Concordium Wallet for Web.');
-    else if (!saved) note('');
-    render();
-  });
-  window.concordium?.on?.('chainChanged', resetAccount);
+  bindWallet(window.concordium);
   panel.addEventListener('availability', render);
   if (saved) note('Restoring your session and checking payment…');
   render();

@@ -20,7 +20,7 @@ import { runSessionClient } from '../src/session-client.mjs';
 import { purchaseTerms, recoveryId, signPurchase, signSessionPurchase } from '../src/payment.mjs';
 import { verifyFinalizedSession } from '../src/chain.mjs';
 import { NETWORK, SPONSOR, encode, sha256 } from '../src/config.mjs';
-import { registry, rpc, badge, payTo, payer } from './registry-fixture.mjs';
+import { registry, rpc, badge, owner, payTo, payer } from './registry-fixture.mjs';
 
 const hook = registerHooks({ resolve(name, context, next) {
   if (name === 'cloudflare:workers') return { shortCircuit: true,
@@ -209,7 +209,10 @@ test('Worker serves the exact browser module bytes with revalidation', async t =
     assert.equal(response.headers.get('cache-control'), 'no-cache');
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), source);
   }
-  assert.match(await (await s.req('/')).text(), /close --session &lt;id&gt;\), and return/);
+  const html = await (await s.req('/')).text();
+  assert.match(html, /close --session &lt;id&gt;\), and return/);
+  assert.match(html, /<select id="wallet-account-select">/);
+  assert.doesNotMatch(html, /id="wallet-disconnect"/);
 });
 
 test('relay credentials, bounded JPEG storage, public dashboard and immutable card', async t => {
@@ -783,7 +786,10 @@ function browserPage(t, s) {
   const registryData = { badge_valid: true, issues: [], on_chain: {
     status: 'Active', owner_account: payTo, agent_uri: origin + '/.well-known/agent-card.json' } };
   const controls = { chain: NETWORK.slice(4), registryData, calls };
-  const globals = { window: { concordium: { requestAccounts: async () => [payer], getSelectedChain: async () => controls.chain,
+  const listeners = new Map();
+  const globals = { Option: class { constructor(text, value) { Object.assign(this, { text, value }); } },
+    window: { concordium: { on: (event, handler) => listeners.set(event, handler),
+    requestAccounts: async () => [payer], getSelectedChain: async () => controls.chain,
     sendSponsoredTransaction: (...args) => controls.send(...args) } }, location: new URL(origin),
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key) },
@@ -808,15 +814,144 @@ function browserPage(t, s) {
     t.after(() => original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]);
   }
   const el = id => {
-    if (!elements.has(id)) elements.set(id, { value: id === 'rent-scope' ? '3' : '' });
+    if (!elements.has(id)) elements.set(id, { value: id === 'rent-scope' ? '3' : '',
+      replaceChildren(...children) { this.children = children; } });
     return elements.get(id);
   };
   const panel = { rigAvailable: true, dataset: { badge, price: '10000', payTo, feePayer: SPONSOR },
     querySelector: selector => el(selector.slice(1)), addEventListener() {} };
   const records = () => JSON.parse(storage.get(key) ?? '{}');
-  return { controls, el, panel, records, saved: () => Object.values(records())[0] ?? null,
+  return { controls, el, panel, records, emit: (event, value) => listeners.get(event)(value),
+    saved: () => Object.values(records())[0] ?? null,
     load: () => { elements.clear(); return browserCheckout(panel); }, click: id => el(id).onclick() };
 }
+
+test('provider and sponsor cannot reserve, then a buyer added to the allowlist can pay', async t => {
+  const s = setup(t);
+  await s.poll();
+  const page = browserPage(t, s);
+  const { el, click } = page;
+  let granted = [payTo];
+  window.concordium.requestAccounts = () => granted;
+  window.concordium.getMostRecentlySelectedAccount = () => granted[0];
+  await page.load();
+  for (const forbidden of [payTo, SPONSOR]) {
+    granted = [forbidden];
+    await click('wallet-connect');
+    assert.equal(el('wallet-account').textContent, forbidden);
+    assert.equal(el('wallet-account-help').hidden, false);
+    assert.equal(el('wallet-account-picker').hidden, true);
+    assert.equal(el('wallet-connect').textContent, 'Check selected account');
+    assert.equal(el('browser-rent').disabled, true);
+    await click('browser-rent');
+    assert.equal(page.controls.calls.length, 0);
+    assert.equal(page.saved(), null);
+  }
+  granted = [payTo, SPONSOR, owner, payer];
+  await click('wallet-connect');
+  const select = el('wallet-account-select');
+  assert.equal(el('wallet-account-picker').hidden, false);
+  assert.deepEqual(select.children.map(option => option.value), granted);
+  assert.equal(select.value, owner);
+  assert.equal(el('wallet-account-help').hidden, true);
+  assert.equal(el('browser-rent').disabled, false);
+  const choose = address => { select.value = address; select.onchange({ target: select }); };
+  choose(payTo);
+  await click('browser-rent');
+  assert.equal(page.controls.calls.length, 0);
+  choose(payer);
+  page.controls.send = sender => {
+    assert.equal(sender, payer);
+    return s.approve();
+  };
+  await click('browser-rent');
+  assert.equal(page.saved().payer, payer);
+  assert.match(page.saved().tx_hash, /^[0-9a-f]{64}$/);
+});
+
+test('wallet events refresh the prioritized account without prompting and remove revoked payers', async t => {
+  const page = browserPage(t, setup(t));
+  const { el, emit } = page;
+  let recent = payTo, prompts = 0;
+  window.concordium.requestAccounts = () => { prompts++; return [payTo]; };
+  window.concordium.getMostRecentlySelectedAccount = () => recent;
+  await page.load();
+  await page.click('wallet-connect');
+  const select = el('wallet-account-select');
+  for (const payload of [undefined, payer]) {
+    recent = payer;
+    await emit('accountChanged', payload);
+    assert.equal(select.value, payer);
+    assert.equal(el('browser-rent').disabled, false);
+    recent = payTo;
+    await emit('accountChanged', payTo);
+    assert.equal(select.value, payTo);
+    assert.equal(el('browser-rent').disabled, true);
+  }
+  // The selected account can already have changed again by the time a notification is delivered.
+  await emit('accountChanged', payer);
+  assert.equal(select.value, payTo);
+  recent = [payTo, payer];
+  await emit('accountChanged');
+  assert.equal(select.value, payer);
+  recent = payer;
+  await emit('accountDisconnected', payTo);
+  assert.equal(el('wallet-account-picker').hidden, true);
+  assert.equal(el('wallet-account').textContent, payer);
+  assert.equal(el('browser-rent').disabled, false);
+  recent = undefined;
+  await emit('accountDisconnected');
+  assert.equal(el('wallet-account').textContent, '');
+  assert.equal(el('browser-rent').disabled, true);
+  assert.equal(prompts, 1);
+  assert.deepEqual(page.controls.calls, []);
+});
+
+test('an empty wallet allowlist and a cancelled connection leave checkout disabled', async t => {
+  const page = browserPage(t, setup(t));
+  const wallet = window.concordium;
+  let legacyCalls = 0;
+  wallet.connect = () => { legacyCalls++; return payTo; };
+  wallet.requestAccounts = () => [];
+  wallet.getMostRecentlySelectedAccount = () => undefined;
+  await page.load();
+  await page.click('wallet-connect');
+  assert.equal(page.el('wallet-account-help').hidden, false);
+  assert.equal(page.el('browser-rent').disabled, true);
+  wallet.requestAccounts = () => { throw Error('Connection rejected'); };
+  await page.click('wallet-connect');
+  assert.equal(page.el('checkout-message').textContent, 'Connection rejected');
+  assert.equal(page.el('browser-rent').disabled, true);
+  assert.equal(legacyCalls, 0);
+  assert.deepEqual(page.controls.calls, []);
+});
+
+test('legacy connect rechecks the account and a delayed change cannot undo a chain change', async t => {
+  const page = browserPage(t, setup(t));
+  const wallet = window.concordium;
+  let result = payTo;
+  delete wallet.requestAccounts;
+  wallet.connect = () => result;
+  await page.load();
+  await page.click('wallet-connect');
+  assert.equal(page.el('browser-rent').disabled, true);
+  result = payer;
+  await page.click('wallet-connect');
+  assert.equal(page.el('wallet-account').textContent, payer);
+  assert.equal(page.el('browser-rent').disabled, false);
+  result = [payTo, payer];
+  await page.click('wallet-connect');
+  assert.equal(page.el('wallet-account-select').value, payer);
+  const pending = Promise.withResolvers();
+  wallet.getMostRecentlySelectedAccount = () => pending.promise;
+  const changed = page.emit('accountChanged', payer);
+  assert.equal(page.el('browser-rent').disabled, true);
+  await page.emit('chainChanged');
+  pending.resolve(payer);
+  await changed;
+  assert.equal(page.el('browser-rent').disabled, true);
+  assert.deepEqual(page.controls.calls, []);
+});
 
 test('dashboard connects without reserving, retries cancellation and restores the session after wallet submission', async t => {
   const s = setup(t);

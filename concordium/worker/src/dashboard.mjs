@@ -21,7 +21,7 @@ ol{padding-left:1.4em}li{padding:6px 0}li code{display:block;color:#b7c4bc;font-
 .prompt{background:#111815;border:1px solid #304036;border-radius:8px;padding:12px;margin:10px 0;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#dce5df;white-space:pre-wrap;overflow-wrap:anywhere}
 button{background:#2d4034;color:#d3f7bc;border:1px solid #597c65;border-radius:8px;padding:8px 14px;font:500 14px/1.2 inherit;cursor:pointer}
 button:hover{background:#385141;border-color:#b5f68c}
-button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere}#browser-checkout select{background:#111815;color:inherit;border:1px solid #597c65;border-radius:6px;padding:8px}
+button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere}#browser-checkout select{max-width:100%;background:#111815;color:inherit;border:1px solid #597c65;border-radius:6px;padding:8px}
 #browser-checkout .actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
 @media(max-width:680px){.grid{display:block}main{padding-top:4px}.pair{justify-content:flex-start}}
 </style><main><header><strong>Equipment leasing / Testnet</strong><a href="https://agent-registry-mcp.concordium.com/v1/badge-check/${esc(badge)}">Verified by Concordium · #1655 ↗</a></header>
@@ -31,7 +31,14 @@ button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere
 <article><h2>Lab snapshot</h2><figure><div id="frame">Awaiting first snapshot</div><figcaption id="stamp"></figcaption></figure></article></div>
 <section id="browser-checkout" data-badge="${esc(badge)}" data-price="${esc(priceMicroCcd)}" data-pay-to="${esc(payTo)}" data-fee-payer="${esc(feePayer)}">
 <h2>Rent in browser (Concordium Wallet for Web)</h2><div class="card">
-<button type="button" id="wallet-connect">Connect Concordium Wallet</button> <button type="button" id="wallet-disconnect" hidden>Disconnect</button> <small id="wallet-account"></small>
+<button type="button" id="wallet-connect">Connect Concordium Wallet</button> <small id="wallet-account"></small>
+<p id="wallet-account-picker" hidden><label for="wallet-account-select">Pay from</label> <select id="wallet-account-select"></select></p>
+<div id="wallet-account-help" hidden>
+<p id="wallet-account-reason" role="status"></p>
+<p>To allow a buyer testnet account for this site, open Concordium Wallet for Web on testnet.</p>
+<ul><li><strong>New wallet UI</strong> — Open the nine-dot menu → <strong>Accounts</strong>. On an account card, find <strong>Connected sites</strong>, click <strong>See list</strong>, then <strong>Edit</strong> beside ${esc(new URL(origin).hostname)}. Tick the buyer account.</li>
+<li><strong>Classic UI</strong> — Open the menu → <strong>Wallet settings</strong> → <strong>Allowlist</strong>. Open ${esc(new URL(origin).hostname)} and tick the buyer account.</li></ul>
+<p>The change saves immediately. Return here and click <strong>Check selected account</strong>. If the site was missing, tick the buyer in the wallet prompt and click <strong>Connect</strong>. If several accounts are connected, choose the buyer under <strong>Pay from</strong>.</p></div>
 <p id="wallet-install" hidden>To connect, install <a href="https://docs.concordium.com/en/mainnet/docs/browser-wallet/setup-browser-wallet.html">Concordium Wallet for Web</a>.</p>
 <div class="actions"><label>Scope <select id="rent-scope"><option value="3">Moves A + B (${esc(price)} test CCD)</option><option value="1">Move A only (${esc(price)} test CCD)</option></select></label>
 <button type="button" id="browser-rent" disabled>Rent · ${esc(price)} test CCD</button></div>
