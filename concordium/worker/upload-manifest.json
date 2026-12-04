@@ -17,8 +17,8 @@
     {
       "name": "assets.mjs",
       "type": "application/javascript+module",
-      "bytes": 17559,
-      "sha256": "48d7d71f471a6cbf28799d5abfe3f9e0a1450c74a50dff3deb72fe3fd064ed33"
+      "bytes": 18129,
+      "sha256": "cf75ccb0fd5971e6ac9689b34675cfceb16b46366f7be160a81f512f8db19bac"
     },
     {
       "name": "browser-assets.mjs",

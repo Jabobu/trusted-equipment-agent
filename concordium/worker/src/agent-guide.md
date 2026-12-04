@@ -31,40 +31,38 @@ Rent exclusive access to **Robot cell 01** (`cell-1`): an NVIDIA Jetson Orin Nan
 
 ## 2. Worked Example: Rent Move A & Close (Max Spend: {{priceCcd}} test CCD)
 
-**Prerequisites:** Node 22+, a funded Concordium Testnet wallet export (`WALLET_EXPORT`) or signing key (`PRIVATE_KEY`), and `cell-1` reporting `booking_state: "AVAILABLE"` and `rig_online: true`.
-
-From the repository's `concordium/` directory:
+From the repository’s `concordium/` directory, run `npm ci` with Node 24. Export `WALLET_EXPORT` as the path to your funded testnet buyer wallet, or set `ADDRESS` and `PRIVATE_KEY` for your existing signer. The example uses the operator’s profile from this checkout. Set `BUYER_HARDWARE_PROFILE_FILE` to a profile you obtained independently to check your own pin.
 
 ```sh
-npm ci
+(
+  set -e
+  export SERVER_URL={{origin}} BADGE_TOKEN_ADDRESS={{badgeTokenAddress}}
+  export TRUSTED_FEE_PAYER={{feePayer}} MAX_MICRO_CCD={{priceMicroCcd}}
+  profile=${BUYER_HARDWARE_PROFILE_FILE:-data/hardware-profile.cell-1.json}
 
-# 1. Check live availability (0 CCD)
-SERVER_URL={{origin}} node src/session-client.mjs status
+  # Check availability. A rental requires AVAILABLE and rig_online: true.
+  node src/session-client.mjs status
 
-# 2. Optional refusal demo. This uses an unpaid hold. Wait for expiry before renting.
-SERVER_URL={{origin}} \
-  BADGE_TOKEN_ADDRESS={{badgeTokenAddress}} \
-  node src/session-client.mjs refuse-demo \
-    --tamper-payto 3u5btHyA4CEUnoLuKKNbw7bJu7qWtE6yjowDXAJWcGTGstQrXa
+  # Check the Jetson profile, pay up to {{priceCcd}} test CCD and verify Move A.
+  OUT=$(node src/session-client.mjs rent --scope 1 --hardware-profile "$profile") || {
+    printf '%s\n' "$OUT" >&2
+    exit 1
+  }
+  printf '%s\n' "$OUT"
+  SID=$(node -e '
+    const { status, session_id } = JSON.parse(process.argv[1]);
+    if (status !== "MOVE_VERIFIED_ANCHORED") process.exit(1);
+    console.log(session_id);' "$OUT")
 
-# 3. Authorize max {{priceCcd}} test CCD, rent Move A only (scope 1), and verify Move A receipt
-OUT=$(SERVER_URL={{origin}} \
-  BADGE_TOKEN_ADDRESS={{badgeTokenAddress}} \
-  TRUSTED_FEE_PAYER={{feePayer}} \
-  MAX_MICRO_CCD={{priceMicroCcd}} \
-  WALLET_EXPORT=/path/to/testnet-buyer.export \
-  node src/session-client.mjs rent --scope 1)
-echo "$OUT"
-SID=$(node -e 'console.log(JSON.parse(process.argv[1]).session_id)' "$OUT")
-
-# 4. Close the hardware lease and verify the terminal Jetson OP-TEE receipt
-SERVER_URL={{origin}} \
-  BADGE_TOKEN_ADDRESS={{badgeTokenAddress}} \
-  node src/session-client.mjs close --session "$SID"
+  # Close the paid session and verify the Jetson’s terminal receipt.
+  node src/session-client.mjs close --session "$SID" --hardware-profile "$profile"
+)
 ```
 
 - To authorize **both Move A and Move B** under the same `{{priceCcd}} test CCD` payment, pass `--scope 3` to `rent`, run `node src/session-client.mjs move --session "$SID" --move B`, and then run `close --session "$SID"`.
-- Before signing, the buyer CLI verifies the CIS-8004 badge via Concordium MCP, checks `payTo` and `feePayer`, enforces `MAX_MICRO_CCD`, and journals the session secret and signed authorization to `DATA_DIR/sessions/<session_id>.json`. Resume an interrupted payment with `node src/session-client.mjs rent --session "$SID"`.
+- The buyer CLI verifies the CIS-8004 badge via Concordium MCP, checks `payTo` and `feePayer`, and enforces `MAX_MICRO_CCD` before signing. If the payment is interrupted, use the session ID printed by the CLI to resume `rent --session <session_id>` with the same buyer configuration and profile. The private journal is in `DATA_DIR/sessions/<session_id>.json`.
+- For a timed demo, recheck `status` if `rent` reports that the cell is busy. A real unpaid reservation expires after two minutes.
+- **Optional payee check (0 CCD).** `SERVER_URL={{origin}} BADGE_TOKEN_ADDRESS={{badgeTokenAddress}} node src/session-client.mjs refuse-demo --tamper-payto 3u5btHyA4CEUnoLuKKNbw7bJu7qWtE6yjowDXAJWcGTGstQrXa` requests a deliberately mismatched quote. The buyer returns `REFUSED_BEFORE_SIGNING` before wallet access, and the probe leaves the booking state unchanged.
 
 ---
 

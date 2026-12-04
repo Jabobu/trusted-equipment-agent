@@ -274,8 +274,10 @@ test('relay credentials, bounded JPEG storage, public dashboard and immutable ca
   assert.match(guideRes.headers.get('content-type'), /text\/markdown/);
   const guideText = await guideRes.text();
   assert.match(guideText, /#1655/);
-  assert.match(guideText, /rent --scope 1/);
-  assert.match(guideText, /close --session/);
+  const example = guideText.match(/```sh\n([\s\S]+?)\n```/)[1].replace(/\\\n\s*/g, ' ');
+  assert.match(example, /rent --scope 1[^\n]*--hardware-profile/);
+  assert.match(example, /close --session[^\n]*--hardware-profile/);
+  assert.doesNotMatch(example, /refuse-demo/);
   assert.match(guideText, /0\.01 test CCD/);
   assert.ok(!JSON.stringify(await s.json('/.well-known/agent-card.json')).includes('booking_state'));
 });

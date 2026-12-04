@@ -159,11 +159,13 @@ as for the report buyer. Run these commands from `concordium/` with Node 24.
 
 ```sh
 npm run session -- status
-npm run session -- rent --scope 3 --wait
+npm run session -- rent --scope 3 --hardware-profile data/hardware-profile.cell-1.json
 npm run session -- move --session SESSION_ID --move B
 npm run session -- close --session SESSION_ID
 npm run session -- refuse-demo --tamper-payto OTHER_TESTNET_ADDRESS
 ```
+
+`refuse-demo` requests a deliberately mismatched payee quote. The buyer returns `REFUSED_BEFORE_SIGNING` before wallet access, and the probe leaves the booking state unchanged. For a timed demo, use `rent` and recheck `status` if the cell is busy. Add `--wait` to retry temporary unavailability.
 
 The Agent Card at `/.well-known/agent-card.json` advertises the read-only A2A 0.3 JSON-RPC endpoint at `/a2a`. A `message/send` request returns the report index and, on the Worker, booking status, reservation and buyer-guide URLs.
 
