@@ -232,6 +232,14 @@ test('private HTTP routes authenticate, cap streamed bodies and expose sanitized
     assert.equal((await fetch(url + '/prepare', { method: 'POST', headers, body, duplex: 'half' })).status, 413);
   const invalid = await fetch(url + '/verify', { method: 'POST', headers, body: '{}' });
   assert.deepEqual(await invalid.json(), { isValid: false, invalidReason: 'invalid_payment_requirements' });
+
+  const log = t.mock.method(console, 'log', () => {});
+  t.mock.method(f.chain, 'snapshot', async () => { throw Error('private diagnostic fixture'); });
+  const unavailable = await fetch(url + '/healthz', { headers });
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(log.mock.calls.map(call => JSON.parse(call.arguments[0])), [
+    { event: 'sponsor_refused', path: '/healthz', reason: 'sponsor_unavailable', status: 503 },
+  ]);
   assert.equal(config({ SERVER_URL: url }).facilitatorUrl, FACILITATOR);
 });
 

@@ -148,8 +148,10 @@ export function sponsorHttpServer(token, service) {
       if (!(method === 'GET' && path === '/healthz' || method === 'POST' && ['/verify','/settle','/prepare'].includes(path)))
         return send(404, { error: 'not_found' });
       const authorization = req.headersDistinct.authorization;
-      if (!timingSafeEqual(expected, tokenDigest(authorization?.length === 1 ? authorization[0] : '')))
+      if (!timingSafeEqual(expected, tokenDigest(authorization?.length === 1 ? authorization[0] : ''))) {
+        console.log(JSON.stringify({ event: 'sponsor_unauthorized', path }));
         return send(401, { error: 'unauthorized' });
+      }
       if (active >= 32) return send(503, { error: 'sponsor_busy' });
       active++;
       admitted = true;
@@ -161,6 +163,7 @@ export function sponsorHttpServer(token, service) {
     } catch (e) {
       const refused = e instanceof Refusal, reason = refused ? e.message : 'sponsor_unavailable';
       const status = refused ? e.status : 503;
+      console.log(JSON.stringify({ event: 'sponsor_refused', path, reason, status }));
       if (path === '/verify' && status !== 413) send(refused && status === 400 ? 200 : status, { isValid: false, invalidReason: reason });
       else if (path === '/settle') send(status, { success: false, errorReason: reason, network: NETWORK });
       else send(status, { error: reason });

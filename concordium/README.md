@@ -112,6 +112,8 @@ The facilitator verifies each new opening against the bundled hardware profile a
 
 The sponsor paid 6.032202 test CCD in network fees for the 0.01 test CCD rental linked below. Size fee caps using the network’s current rates. The defaults allow up to 100 test CCD in fees and 60 authorizations per rolling hour, and 500 test CCD and 240 authorizations per rolling day. A fee cap below the cost of one transfer produces `rate_limited`.
 
+From `concordium/`, run `docker compose -f facilitator/compose.yml logs ccd-sponsor` to see `sponsor_refused` with its reason code, or `sponsor_unauthorized` for an authentication failure. The Worker forwards recognized refusal codes to buyers.
+
 ### Live Testnet Deployment
 
 | Resource | Live Testnet Value |
