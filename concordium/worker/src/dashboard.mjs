@@ -2,8 +2,14 @@ export { toSignableSponsorTx } from './browser/session-terms.js';
 
 const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll("'", '&#39;');
 const html = (price, origin, badge, priceMicroCcd, payTo, feePayer) => {
-  const inspectPrompt = `Inspect ${origin} on Concordium testnet. Verify badge #1655 and the pinned Agent Card through Concordium’s public registry. Read /v1/robots/cell-1/status, choose a completed session, and fetch /v1/robots/cell-1/sessions/{session_id}. Tell me how much the buyer paid, which moves completed, and whether the session has a terminal receipt. This is read-only. Spend 0 CCD.`;
-  const rentPrompt = `Follow ${origin}/agent-guide.md on Concordium testnet. Verify badge #1655 (${badge}) and the pinned Agent Card before spending. Spend at most ${price} test CCD from my configured testnet wallet to rent Move A only (rent --scope 1), then close the session (close --session <id>), and return the finalized transaction URL and Jetson OP-TEE terminal receipt hash.`;
+  const inspectPrompt = `Inspect ${origin} on Concordium testnet. Use read-only requests and spend 0 CCD. Verify badge #1655 and its pinned Agent Card through Concordium’s registry. Pick a completed cell-1 lease from /v1/robots/cell-1/status and fetch its evidence at /v1/robots/cell-1/sessions/{session_id}.
+
+Verify the Jetson’s signed opening attestation against the registered hardware profile. Use the receipt public key in that attestation to verify the closing receipt’s signature for the same lease. Tell me which moves completed, how much the buyer paid, and whether the signature verified. Link the finalized payment and session evidence. If any evidence is missing or a check fails, tell me which one.`;
+  const rentPrompt = `Find the Trusted Equipment Leasing Agent in Concordium’s testnet registry, badge #1655. I want one Move A and one Move B on cell-1.
+
+Before paying, verify the registered service and payout wallet, check that the cell is free, and challenge the Jetson against my saved hardware profile in this folder. If the profile is missing, the cell is busy, or any check fails, stop before signing.
+
+Use my testnet wallet to pay once, up to ${price} test CCD total. Opening the paid lease runs Move A. Once you’ve verified its receipt, run Move B once in the same lease and close it. Give me the finalized payment and session links, tell me which moves completed, and confirm whether the closing receipt verifies under the key the Jetson attested before payment.`;
   return `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cell 01 · Robot sessions</title>
@@ -53,7 +59,7 @@ button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere
 <small>Works anytime — even while the rig is offline or occupied.</small>
 <pre class="prompt" id="inspect-prompt">${esc(inspectPrompt)}</pre></div>
 <div class="card"><div class="row"><strong>Rent with an agent · ${esc(price)} test CCD</strong><span><button type="button" id="copy-rent">Copy rental prompt</button> <a href="/agent-guide.md">Buyer guide (/agent-guide.md) ↗</a></span></div>
-<small>Requires a funded Concordium testnet wallet with an explicit ${esc(price)} test CCD spend cap (Move A via <code>rent --scope 1</code>, then <code>close --session &lt;id&gt;</code>).</small>
+<small>Have your funded testnet buyer wallet and saved cell-1 hardware profile ready. One lease covers both moves (<code>rent --scope 3</code>).</small>
 <pre class="prompt" id="rent-prompt">${esc(rentPrompt)}</pre></div>
 </section>
 <section><h2>Recent sessions</h2><ol id="recent"></ol></section></main>

@@ -248,7 +248,7 @@ test('Worker serves the exact browser module bytes with revalidation', async t =
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), source);
   }
   const html = await (await s.req('/')).text();
-  assert.match(html, /close --session &lt;id&gt;\), and return/);
+  assert.match(html, /<code>rent --scope 3<\/code>/);
   assert.match(html, /<select id="wallet-account-select">/);
   assert.doesNotMatch(html, /id="wallet-disconnect"/);
 });
@@ -266,9 +266,17 @@ test('relay credentials, bounded JPEG storage, public dashboard and immutable ca
   const image = Uint8Array.from([255,216,255,217]);
   assert.equal((await upload(image)).status, 200);
   assert.deepEqual(new Uint8Array(await (await s.req(base + 'snapshot.jpg')).arrayBuffer()), image);
-  assert.match(await (await s.req('/')).text(), /#1655/);
-  assert.match(await (await s.req('/')).text(), /Copy inspection prompt/);
-  assert.match(await (await s.req('/')).text(), /\/agent-guide\.md/);
+  const page = await (await s.req('/')).text();
+  assert.match(page, /#1655/);
+  assert.match(page, /Copy inspection prompt/);
+  assert.match(page, /\/agent-guide\.md/);
+  const inspect = page.match(/id="inspect-prompt">([^<]+)<\/pre>/)[1];
+  assert.match(inspect, /read-only requests and spend 0 CCD/);
+  assert.match(inspect, /receipt public key in that attestation to verify the closing receipt’s signature/);
+  const rent = page.match(/id="rent-prompt">([^<]+)<\/pre>/)[1];
+  assert.match(rent, /saved hardware profile/);
+  assert.match(rent, /pay once, up to 0\.01 test CCD total/);
+  assert.match(rent, /runs Move A\.[\s\S]*run Move B once in the same lease and close it/);
   const guideRes = await s.req('/agent-guide.md');
   assert.equal(guideRes.status, 200);
   assert.match(guideRes.headers.get('content-type'), /text\/markdown/);

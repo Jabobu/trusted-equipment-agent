@@ -41,8 +41,8 @@
     {
       "name": "dashboard.mjs",
       "type": "application/javascript+module",
-      "bytes": 8497,
-      "sha256": "34fb0cd9cba5bc9755e8b224ac43c7be2c84cad53f2f64c2b18ef87d5726c396"
+      "bytes": 9168,
+      "sha256": "a4323d4eb945f0c73a7de40493c7fd950a6a3709f2025e05f93df03f67cc3957"
     },
     {
       "name": "index.mjs",
