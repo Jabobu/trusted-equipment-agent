@@ -1,9 +1,18 @@
 // Field order is part of the signed memo.
-export function sessionPurchaseTerms(origin, robotId, sessionId, jobId, scopeMask, holdExpiresAt, terms) {
+export function sessionPurchaseTermsV1(origin, robotId, sessionId, jobId, scopeMask, holdExpiresAt, terms) {
   return { v: 1, kind: 'robot_session', network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
     origin, robot_id: robotId, session_id: sessionId, job_id: jobId, scope_mask: scopeMask,
     hold_expires_at: holdExpiresAt, amount: terms.amount, asset: terms.asset,
     pay_to: terms.payTo, fee_payer: terms.extra.feePayer };
+}
+
+export function sessionPurchaseTerms(origin, robotId, sessionId, jobId, scopeMask, holdExpiresAt, terms, evidence) {
+  const { opening_challenge, opening_attestation_hash, hardware_profile_sha256 } = evidence;
+  for (const value of [opening_challenge, opening_attestation_hash, hardware_profile_sha256])
+    if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throw Error('Invalid opening evidence commitment');
+  const { amount, asset, pay_to, fee_payer, ...session } =
+    sessionPurchaseTermsV1(origin, robotId, sessionId, jobId, scopeMask, holdExpiresAt, terms);
+  return { ...session, v: 2, opening_challenge, opening_attestation_hash, hardware_profile_sha256, amount, asset, pay_to, fee_payer };
 }
 
 export function buildSponsorReceipt(terms, resource, ticket) {
@@ -40,12 +49,29 @@ function singleSignature(map) {
   return keyIndex(key) && typeof signature === 'string' && /^[a-f0-9]{128}$/i.test(signature);
 }
 
+export function encodedAccount(address) {
+  if (typeof address !== 'string' || address.length !== 50) throw Error('Invalid account');
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let value = 0n;
+  for (const char of address) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) throw Error('Invalid base58 account');
+    value = value * 58n + BigInt(digit);
+  }
+  const encoded = value.toString(16).padStart(74, '0');
+  if (encoded.length !== 74 || !encoded.startsWith('01')) throw Error('Invalid account version');
+  return encoded;
+}
+
+// Concordium aliases share the first 29 address bytes after the version byte.
+export const accountIdentity = address => encodedAccount(address).slice(2, 60);
+
 export async function checkPreparedTransfer(prepared, { payer, terms, resource }) {
   const { transaction: tx, ticket } = prepared;
   const h = tx?.header, p = tx?.payload, signatures = tx?.signatures;
   if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(ticket))
     throw Error('Invalid prepare ticket');
-  if (tx?.version !== 1 || h?.sender !== payer || payer === terms.payTo || payer === terms.extra.feePayer ||
+  if (tx?.version !== 1 || h?.sender !== payer || [terms.payTo, terms.extra.feePayer].some(a => accountIdentity(a) === accountIdentity(payer)) ||
       h.sponsor?.account !== terms.extra.feePayer || !integer(h.sponsor.numSignatures) || Number(h.sponsor.numSignatures) !== 1 ||
       !singleSignature(signatures?.sponsor) || (signatures.sender !== undefined &&
       (!record(signatures.sender) || Object.keys(signatures.sender).length !== 0)))

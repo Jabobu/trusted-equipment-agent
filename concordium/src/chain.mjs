@@ -1,7 +1,7 @@
 import { AccountAddress, BlockItemKind, TransactionHash, isSuccessTransaction } from '@concordium/web-sdk';
 import { getBlockHashInput } from '@concordium/web-sdk/grpc';
 import { AccountTransactionV0, AccountTransactionV1, Transaction } from '@concordium/web-sdk/transactions';
-import { authorizationHash, checkSessionAuthorization, purchaseMemo, purchaseTerms, sessionPurchaseTerms } from './payment.mjs';
+import { authorizationHash, checkSessionAuthorization, purchaseMemo, purchaseTerms, sessionPurchaseTerms, sessionPurchaseTermsV1 } from './payment.mjs';
 import { check, hashHex, sha256 } from './config.mjs';
 import { nodeClient } from './wallet-tools.mjs';
 
@@ -57,7 +57,9 @@ export async function verifyFinalized(record, transaction, node = nodeClient()) 
 
 export function verifyFinalizedSession(record, transaction, node = nodeClient()) {
   const { origin, robot_id, session_id, job_id, scope_mask, hold_expires_at } = record;
-  const fields = sessionPurchaseTerms(origin, robot_id, session_id, job_id, scope_mask, hold_expires_at, record.terms);
+  check(record.v === 1 || record.v === 2, 'Unknown robot session version');
+  const build = record.v === 1 ? sessionPurchaseTermsV1 : sessionPurchaseTerms;
+  const fields = build(origin, robot_id, session_id, job_id, scope_mask, hold_expires_at, record.terms, record);
   checkSessionAuthorization(record.payment, record.commitment, fields);
   return verifyFinalizedFields(record, transaction, node, fields);
 }

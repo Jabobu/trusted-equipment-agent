@@ -116,12 +116,16 @@ function keypair() {
   const { x, y } = publicKey.export({ format: 'jwk' });
   return { key: privateKey, xy: Buffer.concat([Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]) };
 }
-export function createSyntheticV1Bundle({ leaseIdHex = randomBytes(32).toString('hex'), scopeMask = 3, includeMoveB = false, closed = false, includeAgreement = false } = {}) {
+export function createSyntheticHardware() {
+  return { ta: keypair(), att: keypair(), device: randomBytes(32), measurements: randomBytes(96) };
+}
+export function createSyntheticV1Bundle({ hardware = createSyntheticHardware(), challenge = randomBytes(32), leaseIdHex = randomBytes(32).toString('hex'), scopeMask = 3, includeMoveB = false, closed = false, includeAgreement = false } = {}) {
   const job = bytes(leaseIdHex, 32);
   check([1, 2, 3].includes(scopeMask), 'Invalid fixture scope mask');
-  const ta = keypair(), att = keypair(), customer = keypair();
+  const { ta, att, device, measurements } = hardware;
+  const customer = keypair();
   const transcript = Buffer.concat([DOMAIN, Buffer.from([0, 1, 0, 0, 1, 52, 3, 0, 0]),
-    randomBytes(64), keyId(att.xy), ta.xy, UUID, randomBytes(96)]);
+    bytes(challenge, 32), device, keyId(att.xy), ta.xy, UUID, measurements]);
   const evidence = Buffer.concat([transcript, ALGORITHM_KEY_LENGTH, att.xy, Buffer.from([0, 64]), lowSign(transcript, att.key)]);
   const receipts = [];
   const agreement = Buffer.concat([Buffer.from('PRC-LEASE-AGREEMENT-V1\0'), job, customer.xy, randomBytes(32), Buffer.from([scopeMask])]);
@@ -134,7 +138,7 @@ export function createSyntheticV1Bundle({ leaseIdHex = randomBytes(32).toString(
     const command = i === 0 ? Buffer.concat([job, customer.xy]) : Buffer.from([scopeMask, i]);
     sha256(command).copy(raw, 68);
     (i === 0 ? sha256(agreement) : randomBytes(32)).copy(raw, 101);
-    raw[133] = Number(i > 0);
+    raw[133] = Number(i > 0 && !includeAgreement); // PRC moves bind the verified report in sensor_digest.
     raw.writeBigUInt64LE(BigInt(Date.now()), 134);
     RECEIPT_V2_DOMAIN.copy(raw, 142);
     if (i) receiptV2FullHash(receipts[0]).copy(raw, 174);
@@ -184,6 +188,15 @@ export function verifyExecutionReportBundle(bundle, anchors = {}) {
       if (supplied === undefined) continue;
       const agreement = bytes(supplied, 216);
       check(first.sensor_digest.equals(sha256(agreement.subarray(0, 152))), 'PRC agreement mismatch');
+    }
+    if (anchors.hardwareProfile !== undefined) {
+      check(typeof bundle.platform_attestation_evidence_hex === 'string' &&
+        bundle.platform_attestation_evidence_hex === evidence.raw.toString('hex'), 'Expected canonical opening evidence');
+      const profile = anchors.hardwareProfile;
+      for (const key of ['ta_uuid', 'device_id', 'attestation_key_id', 'attestation_public_key', 'receipt_public_key'])
+        check(profile?.[key] === evidence[key].toString('hex'), 'Hardware profile mismatch: ' + key);
+      for (const key of ['ta_shdr_measurement', 'ta_runtime_measurement', 'tee_runtime_measurement'])
+        check(profile?.measurements?.[key] === evidence[key].toString('hex'), 'Measurement mismatch: ' + key);
     }
     const expected = [
       [anchors.expectedDeviceId, evidence.device_id], [anchors.expectedAttestationKeyId, evidence.attestation_key_id],

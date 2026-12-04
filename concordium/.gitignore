@@ -1,0 +1,16 @@
+# Track only the public inputs needed to reproduce the Worker assets.
+!/data/
+/data/*
+!/data/agent-card.json
+!/data/hardware-profile.cell-1.json
+!/data/step1-20261202-214853/
+/data/step1-20261202-214853/*
+!/data/step1-20261202-214853/report.json
+
+# Private runtime files, including copies outside the default runtime directories.
+.secrets/
+.env*
+!/.env.example
+*.export
+relay.token
+relay.env

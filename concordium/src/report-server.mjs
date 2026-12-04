@@ -1,3 +1,4 @@
+import { discoveryMessage } from '../worker/src/a2a-discovery.mjs';
 import { createServer } from 'node:http';
 import { AccountAddress } from '@concordium/web-sdk';
 import { Transaction } from '@concordium/web-sdk/transactions';
@@ -93,6 +94,10 @@ export async function createReportServer(options = {}) {
     try {
       const origin = httpUrl(c.serverUrl || ('http://127.0.0.1:' + req.socket.localPort)).origin;
       const url = new URL(req.url, origin);
+      if (url.pathname === '/a2a' && req.method === 'POST') {
+        const rpc = await discoveryMessage(new Request(url, { method: 'POST', body: req, duplex: 'half' }), origin, { bookings: false });
+        return json(res, rpc.status, await rpc.json());
+      }
       if (req.method !== 'GET') return json(res, 405, { error: 'GET required' });
       if (url.pathname === '/health') return json(res, 200, { status: 'ok', network: NETWORK,
         badgeTokenAddress: c.badgeTokenAddress, payTo, facilitatorUrl: facilitator.href, reportCount: reports.size });

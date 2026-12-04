@@ -43,15 +43,19 @@ export function checkAuthorization(payment, commitment, fields) {
   return signed;
 }
 
-export { sessionPurchaseTerms } from '../worker/src/session-payment.mjs';
+export { sessionPurchaseTermsV1, sessionPurchaseTerms } from '../worker/src/session-payment.mjs';
 function requireSessionFields(fields) {
-  check(fields.kind === 'robot_session' && fields.v === 1 && fields.network === NETWORK &&
+  const pins = ['opening_challenge', 'opening_attestation_hash', 'hardware_profile_sha256'];
+  const versioned = (fields.v === 1 && pins.every(k => !Object.hasOwn(fields, k))) ||
+    (fields.v === 2 && pins.every(k => hashHex(fields[k]) === fields[k]));
+  check(fields.kind === 'robot_session' && versioned && fields.network === NETWORK &&
     hashHex(fields.session_id) === fields.session_id && hashHex(fields.job_id) === fields.job_id &&
     [1, 3].includes(fields.scope_mask) && Number.isSafeInteger(fields.hold_expires_at),
     'Invalid robot session commitment');
 }
 
 export function signSessionPurchase(wallet, nonce, fields, terms, resource) {
+  check(fields.v === 2, 'New session payments require v2 opening evidence');
   requireSessionFields(fields);
   return signPurchase(wallet, nonce, fields, terms, resource);
 }

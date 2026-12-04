@@ -1,6 +1,8 @@
+import { HARDWARE_PROFILE, HARDWARE_PROFILE_SHA256 } from './assets.mjs';
+import { verifyOpeningQuote, verifyPlatformAttestationV1, verifyRelayBundle } from './browser/attestation.js';
 import { DurableObject } from 'cloudflare:workers';
-import { sessionPurchaseTerms, accountHex, checkSessionDigest, validatePreparedTransaction } from './session-payment.mjs';
-import { quoteUrl, receiptMemoText } from './browser/session-terms.js';
+import { sessionPurchaseTerms, sessionPurchaseTermsV1, accountHex, checkSessionDigest, validatePreparedTransaction } from './session-payment.mjs';
+import { accountIdentity, quoteUrl, receiptMemoText } from './browser/session-terms.js';
 import { NETWORK, DEFINITE_REFUSALS, HttpError, hexToBytes, bytesToHex, sha256Hex, timingSafeEqualHex,
   verifySession, recoveryIdFromSession, encodeBase64Json, decodeBase64Json, isHashHex,
   jsonResponse, readBoundedJson, verifySignedFields, expectedMemoHex,
@@ -9,9 +11,31 @@ import { NETWORK, DEFINITE_REFUSALS, HttpError, hexToBytes, bytesToHex, sha256He
 const IDLE_TTL = 10 * 60_000;
 const MAX_SNAPSHOT = 256 * 1024;
 const fail = (error, status = 409) => ({ error, status });
-const publicSession = ({ command, fingerprint, candidate, candidate_tx_hash, tx_nonce, tx_expiry, commitment, expected_memo, last_result,
-  prepare_ticket, prepare_resource, prepared_transaction, prepare_receipt, preparing_token, preparing_until, preparing_sender,
-  reconcile_cursor, reconcile_progress, ...session }) => session;
+const select = (value, keys) => Object.fromEntries(keys.filter(k => Object.hasOwn(value, k)).map(k => [k, value[k]]));
+function publicSession(s) {
+  const session = select(s, ['x402Version', 'robot_id', 'session_id', 'job_id', 'scope_mask', 'hold_expires_at',
+    'resource', 'accepts', 'fields', 'booking_state', 'payment_state', 'motion_state', 'attestation_attempts',
+    'attestation_error', 'attested_receipt_public_key', 'payer', 'transaction', 'payment_mode', 'explorer_url',
+    'attestation_hash', 'receipt_hashes', 'terminal_receipt_hash', 'last_activity']);
+  if (s.bundle) session.bundle = select(s.bundle, ['source', 'lease_id', 'scope_mask', 'receipts', 'terminal_receipt',
+    'prc_agreement', 'client_pubkey', 'receipt_public_key', 'platform_attestation_evidence_hex',
+    'prepayment_attestation_hex', 'prepayment_challenge_hex']);
+  return { ...session, ...opening(s), moves: (s.moves ?? []).map(m => select(m, ['move', 'op', 'state', 'verdict', 'receipt_hash'])) };
+}
+
+function opening(s) {
+  const { opening_challenge, opening_attestation_hash, opening_attestation_hex, hardware_profile_sha256, attestation_state } = s;
+  return { opening_challenge, opening_attestation_hash, opening_attestation_hex, hardware_profile_sha256, attestation_state };
+}
+
+// Carry the verified snapshot across facilitator I/O and compare it inside the claim transaction.
+function paymentSnapshot(s) {
+  return JSON.stringify([opening(s), s.attested_receipt_public_key, s.fields, s.accepts, s.resource]);
+}
+
+function failAttestation(s, error) {
+  Object.assign(s, { booking_state: 'EXPIRED', attestation_state: 'failed', attestation_error: error, command: null });
+}
 
 function clearPrepareLease(s) {
   delete s.preparing_token;
@@ -23,6 +47,7 @@ function queue(s, type, move, key) {
   const command_id = crypto.randomUUID();
   s.command = { command_id, type, move, session_id: s.session_id, job_id: s.job_id,
     scope_mask: s.scope_mask, fields: s.fields, transaction: s.transaction, payer: s.payer };
+  if (type === 'open_and_move') s.command.opening_attestation_hex = s.opening_attestation_hex;
   if (s.payment_mode === 'sponsor_first' && type === 'open_and_move')
     Object.assign(s.command, { payment_mode: s.payment_mode, prepare_ticket: s.prepare_ticket });
   if (type === 'close') {
@@ -39,6 +64,7 @@ export class RobotBookingDO extends DurableObject {
     this.sql = ctx.storage.sql;
     this.sql.exec('CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, active INTEGER, data TEXT NOT NULL)');
     this.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS single_active ON sessions(active) WHERE active = 1');
+    this.sql.exec("CREATE INDEX IF NOT EXISTS session_challenges ON sessions(json_extract(data,'$.opening_challenge'))");
     this.sql.exec('CREATE TABLE IF NOT EXISTS rig (id INTEGER PRIMARY KEY, heartbeat INTEGER, ready INTEGER, ta TEXT)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS move_keys (session_id TEXT, key TEXT, move TEXT, PRIMARY KEY(session_id,key))');
     ctx.storage.transactionSync(() => {
@@ -58,8 +84,41 @@ export class RobotBookingDO extends DurableObject {
   getQuote(id) {
     const row = this.sql.exec('SELECT data FROM sessions WHERE id=?', id).toArray()[0];
     if (!row) return fail('Unknown session', 404);
-    const { session_id, job_id, scope_mask, hold_expires_at, fields, accepts } = JSON.parse(row.data);
-    return { session_id, job_id, scope_mask, hold_expires_at, fields, accepts };
+    const s = JSON.parse(row.data);
+    const unknown = () => fail('Unknown quote', 404);
+    if (![1, 2].includes(s.fields?.v) || s.accepts?.length !== 1 ||
+        (s.fields.v === 2 && s.attestation_state !== 'verified')) return unknown();
+    const { session_id, job_id, scope_mask, hold_expires_at } = s;
+    try {
+      const offered = s.accepts[0];
+      const terms = select(offered, ['scheme', 'network', 'asset', 'amount', 'payTo', 'maxTimeoutSeconds']);
+      terms.extra = select(offered.extra, ['feePayer']);
+      const build = s.fields.v === 1 ? sessionPurchaseTermsV1 : sessionPurchaseTerms;
+      const fields = build(s.fields.origin, s.robot_id, session_id, job_id, scope_mask, hold_expires_at, terms, s);
+      if (JSON.stringify(fields) !== JSON.stringify(s.fields)) return unknown();
+      return { v: fields.v, session_id, job_id, scope_mask, hold_expires_at, fields, accepts: [terms], ...opening(s) };
+    } catch { return unknown(); }
+  }
+
+  async attestResult(data) {
+    const result = { session_id: data.session_id, command_id: data.command_id };
+    // Journal the first reply before crypto yields. After eviction an identical reply can resume verification.
+    const reply = JSON.stringify([data.ta_state, data.attestation_error !== undefined,
+      data.opening_attestation_hex, data.opening_attestation_hash]);
+    const hold = this.transition('attest_check', { ...result, reply });
+    if (!hold.opening_challenge) return hold;
+    try {
+      if (data.attestation_error !== undefined) throw Error('Relay reported an attestation failure');
+      if (data.ta_state !== 'idle') throw Error('TA must be idle');
+      const att = await verifyPlatformAttestationV1(data.opening_attestation_hex, {
+        expectedChallengeHex: hold.opening_challenge, hardwareProfile: HARDWARE_PROFILE });
+      if (data.opening_attestation_hash !== undefined && data.opening_attestation_hash !== att.opening_attestation_hash)
+        throw Error('Attestation hash mismatch');
+      Object.assign(result, { evidence: data.opening_attestation_hex, hash: att.opening_attestation_hash,
+        receiptKey: att.receipt_public_key });
+    } catch (error) { result.error = error.message || 'Invalid opening attestation'; }
+    // Crypto yields. Recheck command ownership and expiry in the same write transaction.
+    return this.transition('attested', result);
   }
 
   // Each invocation is synchronous, including expiry, state checks and command creation.
@@ -71,8 +130,10 @@ export class RobotBookingDO extends DurableObject {
     const now = Date.now();
     const row = this.sql.exec('SELECT data FROM sessions WHERE active=1').toArray()[0];
     let current = row && JSON.parse(row.data);
-    if (current?.payment_state === 'unpaid' && now > current.hold_expires_at) {
-      current.booking_state = 'EXPIRED';
+    if (current?.payment_state === 'unpaid' && now >= current.hold_expires_at) {
+      if (current.attestation_state === 'pending') {
+        failAttestation(current, 'Attestation hold expired');
+      } else current.booking_state = 'EXPIRED';
       this.save(current);
       current = null;
     }
@@ -100,26 +161,79 @@ export class RobotBookingDO extends DurableObject {
           return { session_id, job_id, scope_mask, transaction, motion_state, attestation_hash, terminal_receipt_hash };
         }) };
     }
-    if (action === 'poll') return { ok: true, booking_state, next_poll_ms: current ? 2000 : 12000, command: current?.command ?? null };
+    if (action === 'poll') return { ok: true, booking_state, next_poll_ms: current ? 2000 : 5000, command: current?.command ?? null };
     const found = id && this.sql.exec('SELECT data FROM sessions WHERE id=?', id).toArray()[0];
     const s = found && JSON.parse(found.data);
     if (action === 'reserve') {
-      if (current || s) return fail('Session already reserved');
+      if (s) {
+        if (s.scope_mask !== input.scope_mask || s.opening_challenge !== input.opening_challenge)
+          return fail('Reservation parameters changed');
+        if (s.booking_state === 'EXPIRED') return fail(s.attestation_error ?? 'Hold expired', 410);
+        if (s.booking_state !== 'RESERVED' || s.payment_state !== 'unpaid' ||
+            !['pending', 'verified'].includes(s.attestation_state)) return fail('Session already claimed');
+        return publicSession(s);
+      }
+      if (current) return fail('Session already reserved');
       if (!online || rig.ta !== 'idle') return fail('Rig unavailable', 503);
       const [{ count }] = this.sql.exec(
         "SELECT count(*) AS count FROM sessions WHERE active=0 AND json_extract(data,'$.booking_state')='EXPIRED' AND json_extract(data,'$.hold_expires_at')>?",
         now - 300000).toArray();
       if (count >= 2) return fail('Cooldown after repeated unpaid holds', 429);
-      this.save({ ...input, booking_state: 'RESERVED', payment_state: 'unpaid', motion_state: 'idle', moves: [] });
-      return { ok: true };
+      if (this.sql.exec("SELECT 1 FROM sessions WHERE json_extract(data,'$.opening_challenge')=? LIMIT 1",
+        input.opening_challenge).toArray().length) return fail('Opening challenge already used');
+      const command = { type: 'attest', command_id: crypto.randomUUID(), session_id: id, job_id: input.job_id,
+        opening_challenge: input.opening_challenge, hardware_profile_sha256: HARDWARE_PROFILE_SHA256 };
+      const held = { ...input, booking_state: 'RESERVED', payment_state: 'unpaid', motion_state: 'idle', moves: [],
+        hardware_profile_sha256: HARDWARE_PROFILE_SHA256, attestation_state: 'pending', attestation_attempts: 1, attestation_command_id: command.command_id, command };
+      this.save(held);
+      return publicSession(held);
     }
     if (!s) return fail('Unknown session', 404);
     if (action === 'detail') return publicSession(s);
+    if (action === 'attest_check' || action === 'attested') {
+      if (!s.attestation_command_id || s.attestation_command_id !== input.command_id) return fail('Attestation command mismatch');
+      if (action === 'attest_check' && s.attestation_reply !== undefined && s.attestation_reply !== input.reply &&
+          s.booking_state === 'RESERVED' && s.payment_state === 'unpaid') {
+        failAttestation(s, 'Conflicting relay attestation results');
+        this.save(s);
+      }
+      if (s.attestation_state !== 'pending') return { ok: true, attestation_state: s.attestation_state };
+      if (s.booking_state !== 'RESERVED' || s.payment_state !== 'unpaid' || s.command?.type !== 'attest' ||
+          s.command.command_id !== input.command_id) return fail('Attestation hold changed');
+      if (action === 'attest_check') {
+        if (s.attestation_reply === undefined) {
+          s.attestation_reply = input.reply;
+          this.save(s);
+        }
+        return { opening_challenge: s.opening_challenge };
+      }
+      if (input.error) failAttestation(s, input.error);
+      else {
+        Object.assign(s, { attestation_state: 'verified', opening_attestation_hex: input.evidence,
+          opening_attestation_hash: input.hash, attested_receipt_public_key: input.receiptKey, command: null });
+        s.fields = sessionPurchaseTerms(new URL(s.resource.url).origin, s.robot_id, id, s.job_id, s.scope_mask,
+          s.hold_expires_at, s.accepts[0], s);
+      }
+      this.save(s);
+      return { ok: true, attestation_state: s.attestation_state };
+    }
+    if (['payment', 'prepare_check', 'claim'].includes(action)) {
+      const retry = action === 'prepare_check' && s.payment_mode === 'sponsor_first' && s.payment_state === 'settling';
+      if (s.booking_state !== 'RESERVED' || !Number.isSafeInteger(s.hold_expires_at) || now >= s.hold_expires_at || (s.payment_state !== 'unpaid' && !retry) ||
+          s.attestation_state !== 'verified' || (action === 'claim' && s.fields?.v !== 2))
+        return fail('Payment requires a verified, unexpired unpaid reservation');
+    }
+    if (action === 'invalid_opening') {
+      if (s.booking_state === 'RESERVED' && s.payment_state === 'unpaid') {
+        failAttestation(s, 'Stored opening evidence is invalid');
+        this.save(s);
+      }
+      return { ok: true };
+    }
     if (action === 'prepare_check') {
       if (s.payment_state === 'settling' && (s.payment_mode !== 'sponsor_first' ||
           s.payer !== input.sender || s.tx_expiry * 1000 <= now)) return fail('Session already settling');
       if (s.payment_state !== 'unpaid') return s;
-      if (s.booking_state !== 'RESERVED') return fail('Hold expired');
       if (s.preparing_until > now) return fail('Preparation in progress');
       if (!online || rig.ta !== 'idle') return fail('Rig unavailable', 503);
       Object.assign(s, { preparing_token: crypto.randomUUID(), preparing_until: now + 35000, preparing_sender: input.sender });
@@ -134,8 +248,8 @@ export class RobotBookingDO extends DurableObject {
       return { ok: true };
     }
     if (action === 'claim') {
-      if (s.booking_state === 'EXPIRED') return fail('Hold expired');
-      if (s.booking_state !== 'RESERVED' || s.payment_state !== 'unpaid') return { claimed: false };
+      if (input.verified_snapshot !== paymentSnapshot(s)) return fail('Opening evidence changed during payment');
+      delete input.verified_snapshot;
       if (!online || rig.ta !== 'idle') return fail('Rig unavailable', 503);
       if (input.payment_mode === 'sponsor_first' && (!s.preparing_token || s.preparing_token !== input.preparing_token ||
           s.preparing_sender !== input.payer || !(s.preparing_until > now))) return fail('Preparation lease expired or changed');
@@ -203,17 +317,19 @@ export class RobotBookingDO extends DurableObject {
       else queue(s, 'close');
     } else if (action === 'result') {
       if (s.last_result && s.last_result === input.command_id) return { ok: true };
-      if (!s.command || s.command.command_id !== input.command_id) return fail('Command mismatch');
+      if (!s.command || s.command.type === 'attest' || s.command.command_id !== input.command_id) return fail('Command mismatch');
       if (input.bundle?.lease_id !== s.job_id || (s.bundle && !s.bundle.receipts.every((r,i) => input.bundle.receipts[i] === r))) {
         return fail('Evidence differs from session');
       }
+      if (s.bundle && s.bundle.platform_attestation_evidence_hex !== input.bundle.platform_attestation_evidence_hex)
+        return fail('Dispatch attestation changed');
       if (s.command.type === 'close') {
-        if (input.ta_state !== 'idle' || !input.bundle?.terminal_receipt) return fail('Close requires terminal receipt and idle TA');
+        if (input.bundle.receipts.length !== s.bundle?.receipts.length || input.ta_state !== 'idle' || !input.bundle?.terminal_receipt) return fail('Close requires terminal receipt and idle TA');
         s.booking_state = 'AVAILABLE';
         s.motion_state = 'idle';
         this.sql.exec("UPDATE rig SET ta='idle',ready=0 WHERE id=1");
       } else {
-        if (input.bundle?.receipts?.length !== (s.command.move === 'A' ? 2 : 3) ||
+        if (input.ta_state !== 'active' || input.bundle.terminal_receipt || input.bundle?.receipts?.length !== (s.command.move === 'A' ? 2 : 3) ||
             input.verdict !== 'CONFORMANT') return fail('Missing confirmed move evidence');
         Object.assign(s.moves.at(-1), { state: 'completed', verdict: input.verdict, receipt_hash: input.receipt_hash });
         s.motion_state = 'waiting_for_buyer';
@@ -245,12 +361,26 @@ function checked(result) {
   return result;
 }
 
+async function checkPayableOpening(s, run) {
+  try {
+    const att = await verifyOpeningQuote(s, s.opening_challenge, { profile: HARDWARE_PROFILE,
+      hardware_profile_sha256: HARDWARE_PROFILE_SHA256 });
+    const fields = sessionPurchaseTerms(new URL(s.resource.url).origin, s.robot_id, s.session_id, s.job_id,
+      s.scope_mask, s.hold_expires_at, s.accepts[0], s);
+    if (JSON.stringify(fields) !== JSON.stringify(s.fields) || att.receipt_public_key !== s.attested_receipt_public_key)
+      throw Error('Stored commitment mismatch');
+  } catch {
+    await run('invalid_opening');
+    throw new HttpError('Stored opening evidence is invalid', 409);
+  }
+  if (Date.now() >= s.hold_expires_at) throw new HttpError('Hold expired', 409);
+}
+
 async function pay(request, env, stub, session_id, fetchImpl) {
   const run = async (action, data) => checked(await stub.transition(action, { session_id, ...data }));
   const s = await run('payment');
-  if (s.payment_state === 'unused') return jsonResponse(200, { session_id, payment_state: 'unused' });
-  if (s.payment_state === 'settled') return jsonResponse(200, await run('detail'));
-  if (s.booking_state !== 'RESERVED') throw new HttpError('Hold expired', 409);
+  await checkPayableOpening(s, run);
+  if (s.accepts[0].payTo !== env.PAY_TO) throw new HttpError('Demo quote cannot be paid', 409);
   const payment = decodeBase64Json(request.headers.get('payment-signature'));
   const commitment = decodeBase64Json(request.headers.get('x-purchase-commitment'));
   const terms = s.accepts[0];
@@ -268,30 +398,23 @@ async function pay(request, env, stub, session_id, fetchImpl) {
     if (res.status >= 300 && res.status < 400) throw new HttpError('Unexpected facilitator redirect', 502);
     return { ok: res.ok, status: res.status, body: await readBoundedJson(res) };
   };
-  let transaction = s.candidate;
-  if (s.payment_state === 'unpaid') {
-    const verify = await facilitator('/verify');
-    if (!verify.ok || verify.body.isValid !== true || verify.body.payer !== payer) throw new HttpError('Payment verification failed', 402);
-    if (!(await run('claim', authorization)).claimed) return pending();
-    const settle = await facilitator('/settle').catch(() => null);
-    if (!settle) return pending();
-    transaction = settle.body.transaction;
-    if (!settle.ok || settle.body.success !== true || settle.body.network !== NETWORK ||
-        settle.body.payer !== payer || !isHashHex(transaction)) {
-      if (!transaction && ((settle.body.success === false && DEFINITE_REFUSALS.has(settle.body.errorReason)) ||
-          (settle.status === 429 && settle.body.errorReason === 'rate_limited'))) {
-        await run('refused', { fingerprint });
-        throw new HttpError('Settlement refused', 402);
-      }
-      if (isHashHex(transaction)) await run('candidate', { fingerprint, transaction });
-      return pending();
+  const verify = await facilitator('/verify');
+  if (!verify.ok || verify.body.isValid !== true || verify.body.payer !== payer) throw new HttpError('Payment verification failed', 402);
+  if (!(await run('claim', { ...authorization, verified_snapshot: paymentSnapshot(s) })).claimed) return pending();
+  const settle = await facilitator('/settle').catch(() => null);
+  if (!settle) return pending();
+  const transaction = settle.body.transaction;
+  if (!settle.ok || settle.body.success !== true || settle.body.network !== NETWORK ||
+      settle.body.payer !== payer || !isHashHex(transaction)) {
+    if (!transaction && ((settle.body.success === false && DEFINITE_REFUSALS.has(settle.body.errorReason)) ||
+        (settle.status === 429 && settle.body.errorReason === 'rate_limited'))) {
+      await run('refused', { fingerprint });
+      throw new HttpError('Settlement refused', 402);
     }
-    await run('candidate', { fingerprint, transaction });
-  } else if (fingerprint !== s.fingerprint) throw new HttpError('Authorization changed', 409);
-  else if (s.tx_nonce == null) await run('restore_claim', authorization);
-  const recovered = request.headers.get('x-purchase-tx');
-  if (!transaction && recovered && isHashHex(recovered)) transaction = recovered.toLowerCase();
-  if (!transaction) return pending();
+    if (isHashHex(transaction)) await run('candidate', { fingerprint, transaction });
+    return pending();
+  }
+  await run('candidate', { fingerprint, transaction });
   const verified = await verifyFinalizedViaWalletProxy(env.WALLET_PROXY_URL || 'https://wallet-proxy.testnet.concordium.com',
     transaction, { payer, payTo: terms.payTo, feePayer: terms.extra.feePayer, amount: terms.amount,
       memo: authorization.expected_memo }, fetchImpl).catch(() => false);
@@ -304,7 +427,7 @@ const unusedSession = session_id => jsonResponse(200, { session_id, payment_stat
 
 async function preparedResponse(s) {
   const { session_id, job_id, scope_mask, hold_expires_at, fields, accepts } = s;
-  return jsonResponse(200, { session_id, job_id, scope_mask, hold_expires_at, fields, accepts,
+  return jsonResponse(200, { v: fields.v, session_id, job_id, scope_mask, hold_expires_at, fields, accepts, ...opening(s),
     quote_resource: s.prepare_resource, ticket: s.prepare_ticket, expiry: s.tx_expiry,
     memo: await receiptMemoText(s.prepare_receipt), expected_memo: s.expected_memo,
     receipt: s.prepare_receipt, transaction: s.prepared_transaction });
@@ -314,13 +437,20 @@ async function prepare(request, env, run, session_id, fetchImpl) {
   const { sender } = await readInput(request);
   await accountHex(sender);
   const s = await run('prepare_check', { sender });
-  if (s.payment_state === 'unused') return unusedSession(session_id);
-  if (s.payment_state === 'settled') return jsonResponse(200, publicSession(s));
-  if (s.payment_state === 'settling') return preparedResponse(s);
   try {
+    await checkPayableOpening(s, run);
     const terms = s.accepts[0], resource = quoteUrl(s.fields, await sha256Hex(JSON.stringify(s.fields)));
+    if (terms.payTo !== env.PAY_TO) throw new HttpError('Demo quote cannot be paid', 409);
+    if (s.payment_state === 'settling') {
+      const current = await run('prepare_check', { sender });
+      if (current.payment_state !== 'settling' || current.fingerprint !== s.fingerprint)
+        throw new HttpError('Preparation changed', 409);
+      return preparedResponse(current);
+    }
     if (sender === terms.payTo || sender === terms.extra.feePayer)
       throw new HttpError('Buyer account cannot be the provider or sponsor wallet.', 400);
+    if ([terms.payTo, terms.extra.feePayer].some(a => accountIdentity(a) === accountIdentity(sender)))
+      throw new HttpError('Sender cannot match sponsor or recipient', 402);
     const res = await fetchImpl(new URL('/prepare', env.FACILITATOR_URL || 'https://ccd-facilitator.fizzl.eu'), {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(30000), headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ paymentRequirements: terms, sender, resource }) });
@@ -339,10 +469,10 @@ async function prepare(request, env, run, session_id, fetchImpl) {
     const claim = { preparing_token: s.preparing_token, payment_mode: 'sponsor_first', payer: sender, fingerprint: await sha256Hex('sponsor_first:' + ticket),
       tx_nonce: String(tx.header.nonce), tx_expiry: Number(tx.header.expiry), expected_memo,
       prepare_ticket: ticket, prepare_resource: resource, prepared_transaction: tx, prepare_receipt: receipt };
-    if (!(await run('claim', claim)).claimed) throw new HttpError('Session already claimed', 409);
+    if (!(await run('claim', { ...claim, verified_snapshot: paymentSnapshot(s) })).claimed) throw new HttpError('Session already claimed', 409);
     return preparedResponse({ ...s, ...claim });
   } catch (error) {
-    await run('prepare_release', { preparing_token: s.preparing_token });
+    if (s.preparing_token) await run('prepare_release', { preparing_token: s.preparing_token });
     throw error;
   }
 }
@@ -361,7 +491,7 @@ async function submit(request, env, stub, session_id, fetchImpl) {
   if (transaction !== undefined && !isHashHex(transaction)) throw new HttpError('Invalid transaction hash');
   const read = async () => checked(await stub.transition('submit_check', { session_id }));
   let s = await read();
-  if (s.payment_state === 'settling' && s.payment_mode === 'sponsor_first') {
+  if (s.payment_state === 'settling') {
     if (transaction && !(s.candidate_tx_hash ?? s.candidate)) {
       checked(await stub.transition('candidate', { session_id, fingerprint: s.fingerprint, transaction: transaction.toLowerCase() }));
       s = await read();
@@ -375,7 +505,7 @@ async function submit(request, env, stub, session_id, fetchImpl) {
   }
   if (s.payment_state === 'unused') return unusedSession(session_id);
   if (s.payment_state === 'settled') return jsonResponse(200, publicSession(s));
-  throw new HttpError('Session has no prepared transaction', 409);
+  throw new HttpError('Session has no pending payment', 409);
 }
 
 async function readInput(request) {
@@ -409,6 +539,7 @@ export async function handleRobotRoutes(request, env, { fetchImpl = fetch } = {}
   const match = /^\/(internal|v1)\/robots\/([\w-]{1,64})\/(.+)$/.exec(url.pathname);
   if (!match) throw new HttpError('Unknown robot route', 404);
   const [, prefix, robot_id, path] = match;
+  if (robot_id !== HARDWARE_PROFILE.robot_id) throw new HttpError('Unknown robot', 404);
   const stub = env.ROBOT_BOOKING.getByName(robot_id);
   const run = async (action, data) => {
     if (['status', 'detail', 'poll', 'reserve'].includes(action)) {
@@ -430,12 +561,19 @@ export async function handleRobotRoutes(request, env, { fetchImpl = fetch } = {}
     }
     if (request.method === 'POST' && ['poll','result'].includes(path)) {
       const data = await readInput(request);
+      if (path === 'result' && data.type === 'attest')
+        return jsonResponse(200, checked(await stub.attestResult(data)));
       if (!['idle','active','unknown'].includes(data.ta_state)) throw new HttpError('Invalid TA state');
       if (path === 'result') {
         const b = data.bundle;
         if (!isHashHex(data.session_id) || !b || !/^[a-f0-9]{884}$/.test(b.platform_attestation_evidence_hex) ||
             !Array.isArray(b.receipts) || !b.receipts.length || b.receipts.length > 3 ||
             ![...b.receipts, ...(b.terminal_receipt ? [b.terminal_receipt] : [])].every(r => /^[a-f0-9]{668}$/.test(r))) throw new HttpError('Invalid evidence');
+        const session = checked(await stub.transition('detail', { session_id: data.session_id }));
+        if (session.fields?.v === 2) {
+          try { await verifyRelayBundle(b, session, HARDWARE_PROFILE); }
+          catch { throw new HttpError('Invalid paid session receipt evidence', 409); }
+        }
         const hash = hex => sha256Hex(hexToBytes(hex));
         data.receipt_hashes = await Promise.all(b.receipts.map(hash));
         data.receipt_hash = data.receipt_hashes.at(-1);
@@ -457,7 +595,9 @@ export async function handleRobotRoutes(request, env, { fetchImpl = fetch } = {}
     const secret = request.headers.get('x-session-secret');
     if (path === 'sessions' && request.method === 'POST') {
       const session_id = await recoveryIdFromSession(secret);
-      const { scope_mask = 3 } = await readInput(request);
+      const { scope_mask = 3, opening_challenge } = await readInput(request);
+      if (typeof opening_challenge !== 'string' || !/^[0-9a-f]{64}$/.test(opening_challenge))
+        throw new HttpError('Invalid opening_challenge', 400);
       if (![1,3].includes(scope_mask)) throw new HttpError('Invalid scope');
       const tampered = url.searchParams.get('tamper_payto');
       if (tampered !== null) await accountHex(tampered);
@@ -465,17 +605,28 @@ export async function handleRobotRoutes(request, env, { fetchImpl = fetch } = {}
         payTo: tampered ?? env.PAY_TO, maxTimeoutSeconds: 120, extra: { feePayer: env.FEE_PAYER } };
       const job_id = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
       const hold_expires_at = Date.now() + 120000;
-      const fields = sessionPurchaseTerms(url.origin, robot_id, session_id, job_id, scope_mask, hold_expires_at, terms);
       const resource = { url: url.origin + url.pathname + '/' + session_id + '/pay', description: 'Exclusive robot session', mimeType: 'application/json' };
-      const quote = { x402Version: 2, robot_id, session_id, job_id, scope_mask, hold_expires_at, resource, accepts: [terms] };
-      if (tampered === null) await run('reserve', { ...quote, fields });
+      if (tampered !== null) {
+        const probe = { demo_only: true, x402Version: 2, robot_id, session_id, scope_mask, resource, accepts: [terms] };
+        return jsonResponse(402, probe, { 'PAYMENT-REQUIRED': encodeBase64Json(probe) });
+      }
+      const held = await run('reserve', { x402Version: 2, robot_id, session_id, job_id, scope_mask,
+        hold_expires_at, resource, accepts: [terms], opening_challenge });
+      const quote = { session_id, job_id: held.job_id, scope_mask, hold_expires_at: held.hold_expires_at,
+        booking_state: held.booking_state, ...opening(held) };
+      if (held.attestation_state === 'pending') return jsonResponse(202, quote);
+      Object.assign(quote, { v: 2, x402Version: 2, robot_id, fields: held.fields, accepts: held.accepts, resource: held.resource });
       return jsonResponse(402, quote, { 'PAYMENT-REQUIRED': encodeBase64Json(quote) });
     }
     const quote = /^sessions\/([a-f0-9]{64})\/quote\/([a-f0-9]{64})$/.exec(path);
     if (quote && request.method === 'GET') {
       const data = checked(await stub.getQuote(quote[1]));
       const terms_hash = await sha256Hex(JSON.stringify(data.fields));
-      if (quote[2] !== terms_hash) throw new HttpError('Unknown quote', 404);
+      if (quote[2] !== terms_hash || data.fields.origin !== url.origin) throw new HttpError('Unknown quote', 404);
+      if (data.v === 2 && (typeof data.opening_attestation_hex !== 'string' ||
+          !/^[a-f0-9]{884}$/.test(data.opening_attestation_hex) ||
+          await sha256Hex(hexToBytes(data.opening_attestation_hex)) !== data.fields.opening_attestation_hash))
+        throw new HttpError('Unknown quote', 404);
       return jsonResponse(200, { ...data, terms_hash });
     }
     const session = /^sessions\/([a-f0-9]{64})(?:\/(pay|prepare|submit|moves|close))?$/.exec(path);

@@ -17,6 +17,7 @@ from contextlib import nullcontext
 import hashlib
 import json
 import os
+import re
 import select
 import shlex
 import signal
@@ -402,6 +403,25 @@ def check_motion_receipt(receipt, evidence, dispatch):
         raise RuntimeError("Receipt differs from approved command, report or PRC profile")
 
 
+PROFILE_FILE = Path(__file__).resolve().parents[1] / "data/hardware-profile.cell-1.json"
+HARDWARE_PROFILE = json.loads(PROFILE_FILE.read_text())
+PROFILE_HASH = hashlib.sha256(json.dumps(HARDWARE_PROFILE, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def verify_opening(evidence, challenge):
+    if not isinstance(evidence, str) or not re.fullmatch("[0-9a-f]{884}", evidence):
+        raise ValueError("Invalid platform attestation encoding")
+    att = pa.PlatformAttestationEvidence.from_hex(evidence)
+    if att.purpose != pa.PURPOSE_OPENING or att.challenge.hex() != challenge:
+        raise ValueError("Opening attestation purpose or challenge mismatch")
+    expected = {key: HARDWARE_PROFILE[key] for key in
+                ("device_id", "attestation_key_id", "attestation_public_key", "receipt_public_key", "ta_uuid")}
+    for key, value in (expected | HARDWARE_PROFILE["measurements"]).items():
+        if getattr(att, key).hex() != value:
+            raise ValueError(f"Opening hardware profile mismatch: {key}")
+    return att
+
+
 class VerifiedLease:
     """Run a hardware lease from confirmed receipts and a checkpointed buyer key."""
     def __init__(self, site, relay, state, checkpoint):
@@ -434,7 +454,7 @@ class VerifiedLease:
         if state.get("signed_agreement_hex"):
             self.challenge = bytes.fromhex(state["opening_challenge_hex"])
             self.evidence_hex = state["opening_evidence_hex"]
-            self.att = pa.PlatformAttestationEvidence.from_hex(self.evidence_hex)
+            self.att = verify_opening(self.evidence_hex, self.challenge.hex())
             self.customer_priv = ec.derive_private_key(int(state["customer_priv_hex"], 16), ec.SECP256R1())
             self.customer_xy = _pub_xy(self.customer_priv)
             self.signed_agreement = bytes.fromhex(state["signed_agreement_hex"])
@@ -454,14 +474,12 @@ class VerifiedLease:
         self.state.update(changes)
         self.checkpoint()
 
-    def open(self):
-        self.challenge = os.urandom(32)
-        _log(f"Requesting fresh OP-TEE opening attestation (challenge={self.challenge.hex()[:16]}...) ...")
-        att_reply = self.relay.call({"op": "attest", "challenge_hex": self.challenge.hex()})
-        self.evidence_hex = att_reply["evidence_hex"]
-        self.att = pa.PlatformAttestationEvidence.from_hex(self.evidence_hex)
-        if self.att.purpose != pa.PURPOSE_OPENING or self.att.challenge != self.challenge:
-            raise RuntimeError("opening attestation purpose or challenge mismatch")
+    def open(self, challenge=None, evidence=None):
+        self.challenge = os.urandom(32) if challenge is None else bytes.fromhex(challenge)
+        if evidence is None:
+            evidence = self.relay.call({"op": "attest", "challenge_hex": self.challenge.hex()})["evidence_hex"]
+        self.evidence_hex = evidence
+        self.att = verify_opening(evidence, self.challenge.hex())
         _log(
             f"Verified OP-TEE opening attestation: device_id={self.att.device_id.hex()[:16]}... "
             f"ta_uuid={self.att.ta_uuid.hex()}"
@@ -493,7 +511,8 @@ class VerifiedLease:
             raise RuntimeError("Receipt 0 TA signature invalid")
         if r0.job_id != self.job_id or r0.sequence != 0 or r0.command_digest != cp.sha256(self.job_id + self.customer_xy):
             raise RuntimeError("Receipt 0 opening fields mismatch")
-        if r0.sensor_digest != self.agreement_hash or r0.post_fk_ok:
+        if (r0.sensor_digest != self.agreement_hash or r0.post_fk_ok or r0.policy_verdict != 0 or
+                any(r0.prev_hash) or any(r0.origin_hash)):
             raise RuntimeError("Receipt 0 agreement hash or post_fk_ok mismatch")
 
         self.events.append({
@@ -529,6 +548,9 @@ class VerifiedLease:
         bundle = {"source": "jetson_optee_live", "lease_id": self.job_id_hex,
                   "platform_attestation_evidence_hex": self.evidence_hex, "client_pubkey": self.customer_xy.hex(),
                   "prc_agreement": self.signed_agreement.hex(), "receipts": list(self.state["receipts"])}
+        if self.state.get("prepayment_attestation_hex"):
+            bundle.update(prepayment_attestation_hex=self.state["prepayment_attestation_hex"],
+                          prepayment_challenge_hex=self.state["prepayment_challenge_hex"])
         if self.state.get("terminal_receipt"):
             bundle["terminal_receipt"] = self.state["terminal_receipt"]
         return bundle

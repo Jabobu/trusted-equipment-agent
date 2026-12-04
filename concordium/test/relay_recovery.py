@@ -38,6 +38,13 @@ class FakeTA:
     def __init__(self, db):
         self.db = db
         self.sk, self.pub = hw.cp.generate_keypair()
+        self.att_key, att_pub = hw.cp.generate_keypair()
+        xy = att_pub.to_string()
+        self.profile = dict(hw.HARDWARE_PROFILE, receipt_public_key=self.pub.to_string().hex(),
+                            attestation_public_key=xy.hex(),
+                            attestation_key_id=sha256(b"MFG_ATTESTATION_KEY_V1" + bytes.fromhex("00020040") + xy).hexdigest(),
+                            commissioning_reference=dict(hw.HARDWARE_PROFILE["commissioning_reference"],
+                                preserved_receipt_xy_sha256=sha256(self.pub.to_string()).hexdigest()))
         self.ta = {"state": "idle"}
         self.confirmed = []
         self.calls = []
@@ -64,7 +71,13 @@ class FakeTA:
             return {"ta": self.ta}
         if op == "attest":
             self.challenge = bytes.fromhex(req["challenge_hex"])
-            return {"evidence_hex": "ab"}
+            p = self.profile
+            body = (b"MFG_PLATFORM_ATTESTATION_V1" + bytes.fromhex("000100000134030000") + self.challenge +
+                    b"".join(bytes.fromhex(p[k]) for k in ("device_id", "attestation_key_id", "receipt_public_key", "ta_uuid")) +
+                    b"".join(bytes.fromhex(p["measurements"][k]) for k in
+                             ("ta_shdr_measurement", "ta_runtime_measurement", "tee_runtime_measurement")))
+            sig = hw.cp.normalize_low_s(self.att_key.sign_digest(sha256(body).digest()))
+            return {"evidence_hex": (body + bytes.fromhex("00020040" + p["attestation_public_key"] + "0040") + sig).hex()}
         if op == "begin_job":
             saved = json.loads(self.db.execute("SELECT data FROM recovery").fetchone()[0])
             assert saved["customer_priv_hex"] and saved["pending_command"]["move"] == "A"
@@ -117,14 +130,14 @@ class SponsorPaymentTest(unittest.TestCase):
 
             for wire in (memo, memo.upper()):
                 with self.subTest(fallback=fallback, wire=wire), patch.object(lab_relay, "request_json", side_effect=responses(wire)):
-                    lab_relay.verify_payment(cmd, fields["origin"], "cell-1")
+                    lab_relay.verify_payment(cmd, fields["origin"], "cell-1", archived_v1=True)
             for change, wire in [({"prepare_ticket": "another-valid-ticket"}, memo), ({"prepare_ticket": "?"}, memo),
                                  ({"job_id": "dd" * 32}, memo), ({"scope_mask": 1}, memo), ({}, "004c" + memo)]:
                 with self.subTest(change=change, fallback=fallback), self.assertRaises(ValueError):
                     altered = dict(cmd, **change)
                     altered["fields"] = {**fields, **{k: v for k, v in change.items() if k in fields}}
                     with patch.object(lab_relay, "request_json", side_effect=responses(wire)):
-                        lab_relay.verify_payment(altered, fields["origin"], "cell-1")
+                        lab_relay.verify_payment(altered, fields["origin"], "cell-1", archived_v1=True)
 
 
 class RelayTest(unittest.TestCase):
@@ -149,17 +162,137 @@ class RelayTest(unittest.TestCase):
                                 verify_leased_pair=({"evidence_validation": "VALID", "motion_verdict": "CONFORMANT"},
                                                     None, {"terminal_state": "COMPLETE", "partial": False})).items():
             self.stack.enter_context(patch.object(hw, name, return_value=value))
-        self.stack.enter_context(patch.object(hw.pa.PlatformAttestationEvidence, "from_hex", side_effect=lambda _:
-            SimpleNamespace(purpose=hw.pa.PURPOSE_OPENING, challenge=self.ta.challenge,
-                            receipt_public_key=self.ta.pub.to_string(), device_id=b"d", ta_uuid=b"u")))
-        self.cmd = dict(command_id="a", type="open_and_move", move="A", job_id="aa" * 32, scope_mask=3, session_id="s")
+        self.stack.enter_context(patch.object(hw, "HARDWARE_PROFILE", self.ta.profile))
+        profile_hash = sha256(json.dumps(self.ta.profile, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.stack.enter_context(patch.object(hw, "PROFILE_HASH", profile_hash))
+        self.stack.enter_context(patch.object(lab_relay.ControllerGroup, "identify", return_value=[123, "start", "boot"]))
+        self.stack.enter_context(patch.object(hw, "_stop_controller"))
         self.lab = self.restart()
+        self.attest_cmd = dict(command_id="pre", type="attest", session_id="s", job_id="aa" * 32,
+                               opening_challenge="55" * 32, hardware_profile_sha256=profile_hash)
+        self.lab.execute(self.attest_cmd)
+        result = self.lab.state["unsent_results"][0]
+        self.cmd = dict(command_id="a", type="open_and_move", move="A", job_id="aa" * 32, scope_mask=3, session_id="s",
+                        opening_attestation_hex=result["opening_attestation_hex"],
+                        fields=dict(v=2, hardware_profile_sha256=profile_hash, opening_challenge="55" * 32,
+                                    opening_attestation_hash=result["opening_attestation_hash"]))
+        with patch.object(lab_relay, "request_json", return_value={"ok": True}):
+            self.lab.deliver("https://worker.test", "token")
 
     def restart(self):
         lab = lab_relay.Lab(self.site, self.folder, self.db)
         lab.relay = self.ta
+        lab.state.update(controller=[123, "start", "boot"], relay_tag=os.urandom(8).hex())
+        lab.controller = lab_relay.ControllerGroup(lab.state["controller"])
         lab.reconcile()
         return lab
+
+    def test_consumed_challenge_and_unavailable_status_do_not_fault_or_hold_a_lease(self):
+        lab = self.restart()
+        with patch.object(lab, "inspect", side_effect=OSError("transport disconnected")) as status:
+            lab.execute(dict(self.attest_cmd, session_id="another", command_id="reused"))
+            status.assert_not_called()
+            lab.execute(dict(self.attest_cmd, session_id="offline", command_id="offline", opening_challenge="ab" * 32))
+            status.assert_called_once()
+        for result in lab.state["unsent_results"]:
+            self.assertIn("attestation_error", result)
+            self.assertNotIn("opening_attestation_hex", result)
+        self.assertFalse(lab.fault)
+        self.assertIsNone(lab.lease)
+        self.assertEqual(self.ta.calls.count("attest"), 1)
+        lab.execute(self.cmd)
+        self.assertEqual(self.ta.calls.count("begin_job"), 1)
+
+    def test_poll_restarts_idle_controller_before_dispatching_paid_open(self):
+        self.lab.controller = None
+        def start():
+            self.lab.relay = self.ta
+            self.lab.controller = lab_relay.ControllerGroup([456, "replacement", "boot"])
+            self.lab.state.update(controller=[456, "replacement", "boot"], relay_tag="new")
+        def poll(url, body, token):
+            self.assertEqual(body["controller_ready"], body["ta_state"] == "idle")
+            return {"command": self.cmd if body["controller_ready"] else None, "next_poll_ms": 1}
+        with (patch.object(self.lab, "start", side_effect=start) as restart,
+              patch.object(lab_relay.ControllerGroup, "identify", return_value=[456, "replacement", "boot"]),
+              patch.object(lab_relay, "verify_payment"), patch.object(lab_relay, "request_json", side_effect=poll),
+              patch.object(lab_relay.time, "sleep", side_effect=KeyboardInterrupt)):
+            with self.assertRaises(KeyboardInterrupt):
+                lab_relay.serve(self.lab, "https://worker.test", "cell-1", "test")
+        restart.assert_called_once()
+        result = self.lab.state["unsent_results"][0]
+        self.assertEqual(result["bundle"]["prepayment_attestation_hex"], self.cmd["opening_attestation_hex"])
+        self.assertEqual(self.ta.calls.count("attest"), 2)
+        self.assertEqual(self.ta.calls.count("begin_job"), 1)
+
+    def test_opening_receipt_with_invalid_origin_or_verdict_never_reaches_confirmation(self):
+        original = self.ta.receipt
+        def incorrect(*args):
+            original(*args)
+            self.ta.current.origin_hash = bytes([1]) * 32
+            self.ta.current.jetson_sig = hw.cp.normalize_low_s(self.ta.sk.sign_digest(hw.cp.receipt_v2_signable_hash(self.ta.current)))
+            return self.ta.current.to_hex()
+        with patch.object(self.ta, "receipt", side_effect=incorrect), self.assertRaises(RuntimeError):
+            self.lab.execute(self.cmd)
+        self.assertNotIn("confirm", self.ta.calls)
+
+    def test_python_opening_verifier_rejects_invalid_encoding_signature_and_all_profile_mismatches(self):
+        raw = self.cmd["opening_attestation_hex"]
+        challenge = self.attest_cmd["opening_challenge"]
+        sig_s = int(raw[-64:], 16)
+        for evidence in (raw.upper(), raw[:-2], raw + "00", raw[:-64] + format(hw.pa.NIST256p.order - sig_s, "064x"),
+                         raw[:66] + "02" + raw[68:], raw[:200] + "00" * 32 + raw[264:]):
+            with self.assertRaises(ValueError):
+                hw.verify_opening(evidence, challenge)
+        for key in ("device_id", "attestation_key_id", "attestation_public_key", "receipt_public_key", "ta_uuid",
+                    *self.ta.profile["measurements"]):
+            profile = json.loads(json.dumps(self.ta.profile))
+            target = profile if key in profile else profile["measurements"]
+            target[key] = "0" * len(target[key])
+            with patch.object(hw, "HARDWARE_PROFILE", profile), self.assertRaises(ValueError):
+                hw.verify_opening(raw, challenge)
+
+    def test_single_idle_attestation_reused_for_dispatch(self):
+        self.lab.execute(self.attest_cmd)
+        self.assertNotIn("job_id", self.lab.state)
+        self.assertEqual(self.ta.calls.count("attest"), 1)
+        self.lab.execute(self.cmd)
+        self.assertEqual(self.ta.calls.count("attest"), 1)
+        self.assertEqual(self.lab.lease.bundle()["platform_attestation_evidence_hex"], self.cmd["opening_attestation_hex"])
+
+    def test_restart_reattests_before_begin_job_and_preserves_opening(self):
+        lab = self.restart()
+        lab.execute(self.cmd)
+        bundle = lab.lease.bundle()
+        self.assertEqual(bundle["prepayment_attestation_hex"], self.cmd["opening_attestation_hex"])
+        self.assertEqual(bundle["prepayment_challenge_hex"], self.cmd["fields"]["opening_challenge"])
+        self.assertNotEqual(bundle["platform_attestation_evidence_hex"], bundle["prepayment_attestation_hex"])
+        self.assertEqual(self.ta.calls.count("attest"), 2)
+        self.assertLess(max(i for i, op in enumerate(self.ta.calls) if op == "attest"), self.ta.calls.index("begin_job"))
+
+    def test_second_command_id_or_active_lease_cannot_obtain_another_attestation(self):
+        self.lab.execute(dict(self.attest_cmd, command_id="duplicate"))
+        self.lab.execute(self.cmd)
+        self.lab.execute(dict(self.attest_cmd, command_id="another", session_id="other"))
+        self.assertEqual(self.ta.calls.count("attest"), 1)
+        for command_id in ("duplicate", "another"):
+            result = json.loads(self.db.execute("SELECT result FROM commands WHERE id=?", (command_id,)).fetchone()[0])
+            self.assertNotIn("opening_attestation_hex", result)
+            self.assertIn("attestation_error", result)
+
+    def test_controller_replacement_triggers_new_challenge_with_stable_relay_tag(self):
+        self.lab.state["controller"] = [124, "new", "boot"]
+        self.lab.controller = lab_relay.ControllerGroup(self.lab.state["controller"])
+        with patch.object(lab_relay.ControllerGroup, "identify", return_value=self.lab.state["controller"]):
+            self.lab.execute(self.cmd)
+        self.assertEqual(self.ta.calls.count("attest"), 2)
+        self.assertNotEqual(self.ta.challenge.hex(), self.cmd["fields"]["opening_challenge"])
+
+    def test_cache_loss_and_hardware_mismatch_prevent_begin_job(self):
+        self.db.execute("DELETE FROM prepayment_attestations")
+        self.ta.profile = dict(self.ta.profile, device_id="00" * 32)
+        with self.assertRaisesRegex(ValueError, "profile mismatch"):
+            self.lab.execute(self.cmd)
+        self.assertNotIn("begin_job", self.ta.calls)
 
     def test_restart_move_b_and_close_with_durable_result_before_replacement(self):
         self.lab.execute(self.cmd)
@@ -408,6 +541,7 @@ class RelayTest(unittest.TestCase):
     def test_visual_move_ignores_preview_failures(self):
         self.lab.controller_mode = "visual"
         self.lab.controller = Mock(pid=123)
+        self.lab.controller.poll.return_value = None
         self.lab.uploader = Mock()
         with patch.object(lab_relay, "WindowPreview") as preview:
             preview.return_value.start.side_effect = OSError
@@ -496,6 +630,7 @@ class RelayTest(unittest.TestCase):
             return Mock(), run / "normal.log"
 
         lab = lab_relay.Lab(self.site, self.folder, self.db, controller_mode="headless-snapshots")
+        lab.controller = None
         with (patch.object(lab, "client"), patch.object(lab, "reconcile"),
               patch.object(lab_relay.ControllerGroup, "identify", return_value=[123, "start", "boot"]),
               patch.object(hw, "_start_controller", side_effect=launch) as start):

@@ -103,7 +103,7 @@ and live booking/rig status is at `/v1/robots/cell-1/status`.
 | --- | --- |
 | Dashboard & API | https://trusted-equipment-agent.jabobu.workers.dev/ |
 | Buyer Guide (Markdown) | https://trusted-equipment-agent.jabobu.workers.dev/agent-guide.md |
-| Pinned Agent Card | https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json (`7fda7201...`) |
+| Previously deployed Agent Card | https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json (`7fda7201...`) |
 | Verified Badge (`#1655`, `VALID`) | https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ |
 | CIS-8004 Mint Tx (`12802,0`) | https://ccdexplorer.io/testnet/transaction/b878776ea9953f734f4fbad7f19c8062342c486705e753576de579a3234cb07a |
 | CIS-8004 Card Pin Tx (`setAgentURI`) | https://ccdexplorer.io/testnet/transaction/d1e79f1368f563287a6f8c14f3c1f1df4dc1b259ed87b150a5db9ff6c850516a |
@@ -147,12 +147,20 @@ npm run session -- close --session SESSION_ID
 npm run session -- refuse-demo --tamper-payto OTHER_TESTNET_ADDRESS
 ```
 
-The CLI writes the secret and signed authorization to a private file under
-`DATA_DIR/sessions` before submitting payment. Resume an interrupted rent with
-`npm run session -- rent --session SESSION_ID`. Supply `BUYER_ANCHORS_FILE` to
-require a complete set of buyer anchors. The `--require-anchors` flag also
-requires those pins. Move and close verdicts report either `buyer_anchored` or
-`self_consistent_only`. An expired authorization that the buyer confirms unused
-is journaled as `unused`.
-The unpaid reservation lasts two minutes. A paid session requests close after
-ten minutes waiting for buyer input. The relay must still confirm an idle TA.
+The Agent Card at `/.well-known/agent-card.json` advertises the read-only A2A 0.3 JSON-RPC endpoint at `/a2a`. A `message/send` request returns the report index and, on the Worker, booking status, reservation and buyer-guide URLs.
+
+### Pre-payment hardware verification
+
+A reservation includes a buyer-generated 32-byte opening challenge. The first request returns 202. Matching retries return 202 while the relay obtains one signed attestation from the idle Jetson. The Worker verifies it against the commissioned profile before issuing a 402 quote. The v2 CLI memo and browser quote URL bind the challenge, evidence hash and profile hash. Unpaid reservations expire after two minutes. Confirmed payments use the existing settlement reconciliation path.
+
+Badge #1655 binds the exact served card bytes to the registered operator. The hardware extension is the operator’s endorsement of a fingerprint. Independent buyers should supply their expected profile from a trusted source. Run `npm run session -- rent --scope 3 --hardware-profile /path/to/cell-1.json` or set `BUYER_HARDWARE_PROFILE_FILE`. A mismatch produces `REFUSED_BEFORE_SIGNING`. The browser runs Worker-served code and checks the badge, card bytes, signed challenge and quote URL again before a resumed wallet approval.
+
+The independent CLI journals the challenge, evidence, profile and attested receipt key before signing. It verifies Receipt 0 through the latest receipt against that key, including through a relay or controller restart. The relay holds the ephemeral client key that co-signs ROS moves. Receipt verification establishes pre-payment liveness and continuity of the hardware receipt key. It reports `hardware_pinned_buyer` for an independent profile or `hardware_pinned_operator` for the card pin. A complete `BUYER_ANCHORS_FILE` additionally verifies the five per-session anchors and three measurements for `buyer_anchored`. Unanchored archived inspection reports `self_consistent_only`.
+
+Resume an interrupted rent with `npm run session -- rent --session SESSION_ID`. The private journal lives under `DATA_DIR/sessions`. A buyer-confirmed unused authorization is recorded as `unused`. A paid session requests close after ten minutes waiting for buyer input. The relay confirms an idle TA before releasing the rig.
+
+### Reproduce the public artifacts
+
+From `concordium/`, run `node src/hardware-profile.mjs` to derive the profile from the archived live report and verified commissioning values. Pass `--commissioning /path/to/commissioning.json` or set `COMMISSIONING_FILE` to cross-check a commissioning export. The profile digest is SHA-256 of UTF-8 JSON with recursively sorted keys and no whitespace. The card digest covers its exact served bytes. The registry `build-card` command incorporates the tracked profile. Run `npm run build` to regenerate both Worker asset modules.
+
+The revised hardware extension takes effect at the public endpoint after operator review, deployment and card pinning.

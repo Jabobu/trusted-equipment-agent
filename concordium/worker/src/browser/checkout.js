@@ -1,4 +1,6 @@
-import { checkPreparedTransfer, digest, hashJson, hex, quoteUrl, sessionPurchaseTerms, toSignableSponsorTx } from './session-terms.js';
+import { accountIdentity, checkPreparedTransfer, digest, hashJson, hex, quoteUrl, sessionPurchaseTerms, toSignableSponsorTx } from './session-terms.js';
+
+import { checkCardIdentity, extractCardHardwareProfile, verifyOpeningQuote } from './attestation.js';
 
 const storageKey = 'cell1_browser_sessions_v1';
 const tabKey = 'cell1_browser_active_session';
@@ -56,7 +58,7 @@ export async function browserCheckout(panel) {
     canContinue = false;
   }
 
-  const selfPayer = addr => !!addr && (addr === payTo || addr === feePayer);
+  const selfPayer = addr => !!addr && [payTo, feePayer].some(a => accountIdentity(addr) === accountIdentity(a));
 
   function render() {
     const inUse = detail?.booking_state === 'IN_USE';
@@ -173,27 +175,36 @@ export async function browserCheckout(panel) {
       method: body === undefined ? 'GET' : 'POST', headers: secret ?
         { 'Content-Type': 'application/json', 'X-Session-Secret': secret } : {}, body: JSON.stringify(body) });
     const data = await res.json();
-    if (status ? res.status !== status : !res.ok)
+    if (status ? ![].concat(status).includes(res.status) : !res.ok)
       throw Object.assign(Error(data.error || 'Request failed (' + res.status + ')'), { status: res.status });
+    if (Array.isArray(status) && ((res.status === 202) !== (data.attestation_state === 'pending')))
+      throw Error('Unexpected attestation response');
     return data;
   }
 
   async function verifyBadge() {
     const result = await api('https://agent-registry-mcp.concordium.com/v1/check-badge/' + encodeURIComponent(badge));
     const chain = result.on_chain;
-    if (result.badge_valid !== true || !Array.isArray(result.issues) || result.issues.length ||
-        chain?.status !== 'Active' || chain.owner_account !== payTo ||
-        new URL(chain.agent_uri ?? result.agent_uri).origin !== location.origin) throw Error('Registry badge verification failed.');
-    return chain.owner_account;
+    if (badge !== 'JyP9W8fzBUqMm3agL4cpQ' || String(result.token_id) !== '1655' ||
+        result.token_address !== badge || result.network !== 'testnet' || result.badge_valid !== true || !Array.isArray(result.issues) || result.issues.length ||
+        chain?.status !== 'Active' || (chain.agent_wallet ?? chain.owner_account) !== payTo ||
+        (chain.agent_uri ?? result.agent_uri) !== location.origin + '/.well-known/agent-card.json') throw Error('Registry badge verification failed.');
+    const response = await fetch('/.well-known/agent-card.json', { cache: 'no-store', redirect: 'error' });
+    if (!response.ok) throw Error('Agent Card unavailable.');
+    const bytes = await response.arrayBuffer(), cardHash = await digest(bytes);
+    if (![result.card_sha256, chain.metadata_hash_hex].every(value => hash(value) && value.toLowerCase() === cardHash)) throw Error('Agent Card SHA-256 mismatch.');
+    const card = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    checkCardIdentity(card, { origin: location.origin, badge, tokenId: result.token_id, owner: chain.owner_account, wallet: payTo });
+    return { owner: payTo, hardware: await extractCardHardwareProfile(card), cardHash };
   }
 
-  function checkQuote(q, session, owner) {
+  function checkQuote(q, session, owner, allowExpired = false) {
     const terms = q.accepts?.[0];
     if (q.session_id !== session.session_id || !hash(q.job_id) || q.scope_mask !== session.scope_mask ||
-        !Number.isSafeInteger(q.hold_expires_at) || terms?.payTo !== owner || terms.amount !== price ||
+        q.accepts?.length !== 1 || !Number.isSafeInteger(q.hold_expires_at) || (!allowExpired && q.hold_expires_at <= Date.now()) || terms?.payTo !== owner || terms.amount !== price ||
         terms.extra?.feePayer !== feePayer || terms.asset !== 'CCD' || terms.network !== 'ccd:' + genesis.slice(0, 32) ||
         terms.scheme !== 'exact' || terms.maxTimeoutSeconds !== 120) throw Error('Session quote verification failed.');
-    return sessionPurchaseTerms(location.origin, 'cell-1', q.session_id, q.job_id, q.scope_mask, q.hold_expires_at, terms);
+    return sessionPurchaseTerms(location.origin, 'cell-1', q.session_id, q.job_id, q.scope_mask, q.hold_expires_at, terms, q);
   }
 
   async function applySession(next) {
@@ -247,22 +258,45 @@ export async function browserCheckout(panel) {
     if (account !== session.payer) throw Error('Connect the account that reserved this session.');
   }
 
-  async function approve(session, owner, reservedFields) {
+  async function storedQuote(session, trust, allowExpired = false) {
+    if (session.fields?.v !== 2 || session.fields.origin !== location.origin || session.fields.robot_id !== 'cell-1' ||
+        !hash(session.session_id) || session.fields.session_id !== session.session_id || session.card_sha256 !== trust.cardHash)
+      throw Error('Saved quote or card pin mismatch.');
+    const resource = quoteUrl(session.fields, await hashJson(session.fields));
+    const q = await api(new URL(resource).pathname);
+    const reservedFields = checkQuote(q, session, trust.owner, allowExpired);
+    await verifyOpeningQuote(q, session.opening_challenge, trust.hardware);
+    if (q.v !== 2 || JSON.stringify(reservedFields) !== JSON.stringify(session.fields) ||
+        JSON.stringify(q.fields) !== JSON.stringify(reservedFields) || q.terms_hash !== await hashJson(reservedFields) ||
+        session.opening_attestation_hex !== q.opening_attestation_hex || session.opening_attestation_hash !== q.opening_attestation_hash ||
+        session.hardware_profile_sha256 !== q.hardware_profile_sha256) throw Error('Stored opening quote changed.');
+    return { resource, q, reservedFields };
+  }
+
+  async function approve(session, trust) {
+    const { resource, q, reservedFields } = await storedQuote(session, trust);
     await checkPayer(session);
     const path = sessions + '/' + session.session_id + '/prepare';
     const prepared = await api(path, { secret: session.secret, body: { sender: session.payer } });
     if (prepared.payment_state && saved) { await applySession(prepared); return; }
-    const fields = checkQuote(prepared, session, owner);
-    const resource = quoteUrl(fields, await hashJson(fields));
+    const fields = checkQuote(prepared, session, trust.owner);
+    if (prepared.v !== 2 || prepared.attestation_state !== 'verified' || prepared.opening_attestation_hex !== q.opening_attestation_hex) throw Error('Prepared opening evidence changed.');
     if (JSON.stringify(fields) !== JSON.stringify(prepared.fields) ||
-        (reservedFields && JSON.stringify(fields) !== JSON.stringify(reservedFields)) || resource !== prepared.quote_resource)
+        JSON.stringify(fields) !== JSON.stringify(reservedFields) || resource !== prepared.quote_resource)
       throw Error('Prepared quote verification failed.');
     const { expected_memo } = await checkPreparedTransfer(prepared, { payer: session.payer, terms: prepared.accepts[0], resource });
     if (prepared.expected_memo !== expected_memo || prepared.expiry !== Number(prepared.transaction.header.expiry) ||
         !prepared.receipt || !prepared.memo) throw Error('Prepared receipt verification failed.');
+    // Preparation and wallet connection may have outlasted the registry pin observed at reservation.
+    const currentTrust = await verifyBadge();
+    if (currentTrust.cardHash !== session.card_sha256) throw Error('Agent Card changed during checkout.');
     await checkChain();
     const signable = toSignableSponsorTx(prepared.transaction);
-    await remember({ ...session, prepared: true, expiry: prepared.expiry });
+    if (session.expected_memo && session.expected_memo !== expected_memo) throw Error('Prepared ticket changed.');
+    const transaction_sha256 = await hashJson(prepared.transaction);
+    if (session.prepared && session.transaction_sha256 !== transaction_sha256) throw Error('Prepared transaction changed.');
+    await remember({ ...session, prepared: true, expiry: prepared.expiry, expected_memo, transaction_sha256 });
+    if (Date.now() >= Math.min(fields.hold_expires_at, prepared.expiry * 1000)) throw Error('Reservation expired.');
     if (account !== session.payer) throw Error('Wallet account changed. Select the account that reserved this session to approve.');
     note('Review the sponsored transfer in Concordium Wallet.');
     let transaction;
@@ -276,11 +310,20 @@ export async function browserCheckout(panel) {
     note('Transfer submitted. Waiting for finality…');
   }
 
-  async function reserveAndApprove(session, owner) {
+  async function reserveAndApprove(session, trust) {
     await checkPayer(session);
     let q;
     try {
-      q = await api(sessions, { secret: session.secret, body: { scope_mask: session.scope_mask }, status: 402 });
+      if (session.card_sha256 !== trust.cardHash || !hash(session.opening_challenge)) throw Error('Saved reservation pin missing or changed.');
+      do {
+        q = await api(sessions, { secret: session.secret, body: { scope_mask: session.scope_mask,
+          opening_challenge: session.opening_challenge }, status: [202, 402] });
+        if (q.attestation_state !== 'pending') break;
+        if (q.session_id !== session.session_id || q.opening_challenge !== session.opening_challenge ||
+            Date.now() >= Math.min(q.hold_expires_at, session.created_at + 120000)) throw Error('Invalid or expired attestation hold.');
+        note('Waiting for the Jetson to sign your opening challenge…');
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      } while (true);
     } catch (error) {
       if ([409, 429, 503].includes(error.status)) {
         try { await applySession(await api(sessions + '/' + session.session_id)); }
@@ -288,9 +331,14 @@ export async function browserCheckout(panel) {
       }
       throw error;
     }
-    await remember({ ...session, reserved: true });
+    const fields = checkQuote(q, session, trust.owner);
+    await verifyOpeningQuote(q, session.opening_challenge, trust.hardware);
+    if (q.robot_id !== 'cell-1' || q.resource?.url !== location.origin + sessions + '/' + session.session_id + '/pay' ||
+        q.x402Version !== 2 || q.v !== 2 || JSON.stringify(fields) !== JSON.stringify(q.fields)) throw Error('Reservation terms mismatch.');
+    await remember({ ...session, reserved: true, fields, opening_attestation_hex: q.opening_attestation_hex,
+      opening_attestation_hash: q.opening_attestation_hash, hardware_profile_sha256: q.hardware_profile_sha256 });
     canContinue = true;
-    await approve(saved, owner, checkQuote(q, session, owner));
+    await approve(saved, trust);
   }
 
   function onClick(id, fn) {
@@ -315,19 +363,20 @@ export async function browserCheckout(panel) {
     const payer = account;
     checkSponsoredWallet();
     await checkChain();
-    const owner = await verifyBadge();
+    const trust = await verifyBadge();
     const bytes = crypto.getRandomValues(new Uint8Array(32));
     const session = { session_id: await digest(bytes), secret: hex(bytes), payer,
+      opening_challenge: hex(crypto.getRandomValues(new Uint8Array(32))), card_sha256: trust.cardHash,
       scope_mask: Number(el('rent-scope').value), reserved: false, prepared: false,
       tx_hash: null, expiry: null, created_at: Date.now() };
     await remember(session);
-    await reserveAndApprove(session, owner);
+    await reserveAndApprove(session, trust);
   });
   onClick('retry-wallet', async () => {
     if (!saved || detail || saved.tx_hash || (saved.prepared ? saved.expiry <= Date.now() / 1000 : !canContinue)) return;
-    const owner = await verifyBadge();
-    if (saved.reserved) await approve(saved, owner);
-    else await reserveAndApprove(saved, owner);
+    const trust = await verifyBadge();
+    if (saved.fields) await approve(saved, trust);
+    else await reserveAndApprove(saved, trust);
   });
   onClick('run-b', async () => {
     await api(sessions + '/' + saved.session_id + '/moves', { secret: saved.secret, body: { move: 'B', idempotency_key: 'browser-move-b' } });
@@ -341,7 +390,16 @@ export async function browserCheckout(panel) {
   if (saved) note('Restoring your session and checking payment…');
   render();
   setInterval(refresh, 3000);
-  return refresh();
+  let verificationError;
+  if (saved?.card_sha256) {
+    try {
+      const trust = await verifyBadge();
+      if (trust.cardHash !== saved.card_sha256) throw Error('Agent Card changed since reservation.');
+      if (saved.fields) await storedQuote(saved, trust, true);
+    } catch (error) { verificationError = error; }
+  }
+  await refresh(); // A submitted payment can still be reconciled after the quote expires or the card rotates.
+  if (verificationError && saved) note('Restored checkout verification failed. ' + verificationError.message);
 }
 
 const panel = globalThis.document?.getElementById('browser-checkout');

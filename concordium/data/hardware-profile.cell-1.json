@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "robot_id": "cell-1",
+  "endorsement": "operator_cis8004_pin",
+  "device_id": "c9dc2824b42ccaa230ae42faf941f5749eb278a7e63a1174eebaf73f36e0ed42",
+  "attestation_key_id": "9deaf861af84ca10b4fc89d3bbd2753da27fe9d2c941c181f0d899839ff640eb",
+  "attestation_public_key": "f3b782677dd9733bbb28f5ff4618411b2b9570543462df1d780bebb05802f944f1a1b11ee0998b2ec733a07c749e1e19c7bed1e436c0f501368c7b6fcdaed0d4",
+  "receipt_public_key": "1ef88ffa004eed7bc18a4809303f57a350b96fd33b84b7c1dfac6237ad18936cae2206ddaa844e39fb50da3a3354505a6f9861c88e3e3410849b4ec08c274d30",
+  "ta_uuid": "877663a7e7d84e3d82f90c1b078f3075",
+  "measurements": {
+    "ta_shdr_measurement": "e7ac7f5f87461a83d3fe296753dcf4a5846f5d2ef7657fcc60cd37e36c1e8d27",
+    "ta_runtime_measurement": "0c459afb077dcbd621367878d295d4a7140525b1b9a8c67255b6ff4ca9810054",
+    "tee_runtime_measurement": "50f7f5a005d30aaa5d60c1306ea098ef9b7f6abc923aeda5c5ded27eae6e8d9f"
+  },
+  "commissioning_reference": {
+    "ta_binary_sha256": "81112b1edc9095fabbeafef179fc638a809c28e6f8038eff16c78f79bbcf7deb",
+    "certificate_sha256": "db27a6295c0a95aa5d7ece63a831e9d7dede2a45bcb0964e7b306d563b5a02fb",
+    "measurement_policy_sha256": "9384aa03127519cf924b4a1a3ea3a54a3b4311c8c993bfb6a9afa6744c96ec16",
+    "preserved_receipt_xy_sha256": "bd3609af3e94cc146a011c4d345438df7d6363481790f7db49f52b35ab3b9477"
+  }
+}

@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { AGENT_CARD_TEXT, INITIAL_REPORTS } from './assets.mjs';
-import { CHECKOUT_JS, SESSION_TERMS_JS } from './browser-assets.mjs';
+import { DASHBOARD_JS, ATTESTATION_JS, CHECKOUT_JS, SESSION_TERMS_JS } from './browser-assets.mjs';
 
 import { NETWORK, DEFINITE_REFUSALS, sha256Hex, encodeBase64Json, decodeBase64Json, isHashHex,
   isConcordiumAddress, safeReason, explorerUrl, canonicalJson, readBoundedJson, jsonResponse,
@@ -8,6 +8,7 @@ import { NETWORK, DEFINITE_REFUSALS, sha256Hex, encodeBase64Json, decodeBase64Js
 export { buildPurchaseTerms, expectedMemoHex } from './worker-payment.mjs';
 import { handleRobotRoutes } from './robot-booking.mjs';
 export { RobotBookingDO } from './robot-booking.mjs';
+import { discoveryMessage } from './a2a-discovery.mjs';
 import { dashboard } from './dashboard.mjs';
 import { agentGuide } from './agent-guide.mjs';
 
@@ -210,6 +211,9 @@ function buildReportsMap() {
   return map;
 }
 
+const browserScripts = new Map([['/checkout.js', CHECKOUT_JS], ['/dashboard.js', DASHBOARD_JS],
+  ['/attestation.js', ATTESTATION_JS], ['/session-terms.js', SESSION_TERMS_JS]]);
+
 export async function handleRequest(request, env, { fetchImpl = fetch } = {}) {
   const url = new URL(request.url);
   const origin = url.origin;
@@ -221,10 +225,11 @@ export async function handleRequest(request, env, { fetchImpl = fetch } = {}) {
   const priceMicroCcd = String(env.PRICE_MICRO_CCD || '10000');
 
   try {
-    if (request.method === 'GET' && (url.pathname === '/checkout.js' || url.pathname === '/session-terms.js')) {
-      return new Response(url.pathname === '/checkout.js' ? CHECKOUT_JS : SESSION_TERMS_JS, {
-        headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' },
-      });
+    if (url.pathname === '/a2a' && request.method === 'POST') return await discoveryMessage(request, origin, { bookings: true });
+    const script = browserScripts.get(url.pathname);
+    if (request.method === 'GET' && script !== undefined) {
+      return new Response(script, { headers: { 'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' } });
     }
     if (url.pathname === '/' && request.method === 'GET') return dashboard(priceMicroCcd, origin, badgeTokenAddress, payTo, feePayer);
     if (url.pathname === '/agent-guide.md' && request.method === 'GET') {

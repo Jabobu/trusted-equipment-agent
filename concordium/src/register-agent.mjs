@@ -1,3 +1,4 @@
+import { endorsedCard } from './hardware-profile.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CARD_LIMIT, fileBytes, responseBytes, validateCard } from './limits.mjs';
 import { AccountAddress, AccountTransactionType, CcdAmount, ContractAddress, ContractEvent, Energy,
@@ -109,9 +110,10 @@ export async function registryCommand(command, c) {
     const bytes = built.agent_card_json;
     check(typeof bytes === 'string' && sha256(bytes).toString('hex') === hashHex(built.metadata_hash_hex),
       'Registry returned inconsistent canonical card bytes');
-    validateCard(bytes);
-    await atomicWrite(c.cardFile, bytes);
-    return { cardFile: c.cardFile, cardSha256: built.metadata_hash_hex, tokenAddress: built.token_address };
+    const finalBytes = await endorsedCard(validateCard(bytes));
+    validateCard(finalBytes);
+    await atomicWrite(c.cardFile, finalBytes);
+    return { cardFile: c.cardFile, cardSha256: sha256(finalBytes).toString('hex'), tokenAddress: built.token_address };
   }
   check(command === 'register' || command === 'pin-card', 'Use build-card, register, pin-card, or verify');
   const bytes = await cardBytes(c.cardFile);

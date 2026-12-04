@@ -391,3 +391,13 @@ test('pre-commitment buyer summaries recover via a one-use payer proof without a
   assert.equal((await fetch(s.url, { headers: proofHeaders })).status, 403);
   assert.equal(s.calls.verify + s.calls.settle, 0);
 });
+
+test('the standalone A2A discovery endpoint links its report index without initiating payment', async t => {
+  const s = await setup(t);
+  const request = { jsonrpc: '2.0', id: 1, method: 'message/send', params: {
+    message: { kind: 'message', role: 'user', messageId: 'request', parts: [{ kind: 'text', text: 'Reports?' }] } } };
+  const reply = await fetch(s.customer.serverUrl + '/a2a', { method: 'POST', body: JSON.stringify(request) });
+  const rpc = await reply.json();
+  assert.deepEqual(rpc.result.parts[0].data, { reports: s.customer.serverUrl + '/v1/reports' });
+  assert.equal(s.calls.verify + s.calls.settle, 0);
+});

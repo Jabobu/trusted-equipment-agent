@@ -127,15 +127,34 @@ def history_memo(payer, tx):
         cursor = last
 
 
-def verify_payment(cmd, origin, robot):
+def verified_command_opening(cmd):
+    import step1_proof_of_life as hw
     f = cmd["fields"]
-    expected = dict(v=1, kind="robot_session", network=NETWORK, origin=origin,
+    if type(f.get("v")) is not int or f["v"] != 2 or f.get("hardware_profile_sha256") != hw.PROFILE_HASH:
+        raise ValueError("Payment requires the pinned v2 hardware profile")
+    evidence = cmd.get("opening_attestation_hex")
+    att = hw.verify_opening(evidence, f.get("opening_challenge"))
+    if hashlib.sha256(bytes.fromhex(evidence)).hexdigest() != f.get("opening_attestation_hash"):
+        raise ValueError("Payment opening attestation hash mismatch")
+    return att
+
+
+def verify_payment(cmd, origin, robot, *, archived_v1=False):
+    f = cmd["fields"]
+    expected = dict(v=f["v"], kind="robot_session", network=NETWORK, origin=origin,
                     robot_id=robot, session_id=cmd["session_id"], job_id=cmd["job_id"],
-                    scope_mask=cmd["scope_mask"], hold_expires_at=f["hold_expires_at"],
-                    amount=os.getenv("PRICE_MICRO_CCD", "10000"), asset="CCD",
+                    scope_mask=cmd["scope_mask"], hold_expires_at=f["hold_expires_at"])
+    if not (archived_v1 and f["v"] == 1):
+        verified_command_opening(cmd)
+        for key in ("opening_challenge", "opening_attestation_hash", "hardware_profile_sha256"):
+            expected[key] = f[key]
+    expected.update(amount=os.getenv("PRICE_MICRO_CCD", "10000"), asset="CCD",
                     pay_to=os.environ["PAY_TO"], fee_payer=os.environ["FEE_PAYER"])
     tx = cmd["transaction"]
-    if (f != expected or not re.fullmatch("[0-9a-f]{64}", tx) or
+    if (type(f["v"]) is not int or type(f["hold_expires_at"]) is not int or
+            type(cmd["scope_mask"]) is not int or type(f["scope_mask"]) is not int or
+            not re.fullmatch("[0-9a-f]{64}", cmd["session_id"]) or
+            f != expected or not re.fullmatch("[0-9a-f]{64}", tx) or
             cmd["scope_mask"] not in (1, 3) or not re.fullmatch("[0-9a-f]{64}", cmd["job_id"])):
         raise ValueError("payment command mismatch")
     digest = hashlib.sha256(json.dumps(expected, separators=(",", ":")).encode()).hexdigest()
@@ -161,6 +180,10 @@ def verify_payment(cmd, origin, robot):
         actual = history_memo(cmd["payer"], tx)
     if not (isinstance(actual, str) and actual.lower() == memo):
         raise ValueError("wallet proxy session memo missing or incorrect")
+
+
+class ControllerUnavailable(ValueError):
+    """No confirmed controller exists for an opening operation."""
 
 
 class ControllerGroup:
@@ -295,6 +318,12 @@ class Lab:
         db.execute("CREATE TABLE IF NOT EXISTS snapshot_sequence (endpoint TEXT PRIMARY KEY, seq INTEGER NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS recovery (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, result TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS prepayment_attestations(session_id TEXT PRIMARY KEY, data TEXT)")
+        if "challenge" not in {col[1] for col in db.execute("PRAGMA table_info(prepayment_attestations)")}:
+            with db:
+                db.execute("ALTER TABLE prepayment_attestations ADD COLUMN challenge TEXT")
+                db.execute("UPDATE prepayment_attestations SET challenge=json_extract(data, '$.opening_challenge')")
+        db.execute("CREATE INDEX IF NOT EXISTS opening_challenges ON prepayment_attestations(challenge)")
         row = db.execute("SELECT data FROM recovery WHERE id=1").fetchone()
         self.state = json.loads(row[0]) if row else {"pending_command": None, "unsent_results": []}
         self.controller = self.relay = self.lease = None
@@ -305,8 +334,11 @@ class Lab:
             if owned.poll() is None:
                 self.controller = owned
 
-    def checkpoint(self, result=None):
+    def checkpoint(self, result=None, prepayment=None):
         with self.db_lock, self.db:
+            if prepayment is not None:
+                self.db.execute("UPDATE prepayment_attestations SET data=? WHERE session_id=?",
+                                (json.dumps(prepayment), prepayment["session_id"]))
             if result is not None:
                 self.db.execute("INSERT OR REPLACE INTO commands VALUES (?, ?)", (result["command_id"], json.dumps(result)))
             self.db.execute("INSERT OR REPLACE INTO recovery VALUES (1, ?)", (json.dumps(self.state),))
@@ -378,7 +410,11 @@ class Lab:
                 self.uploader.sync_checked(path)
 
     def inspect(self):
-        return self.relay.call({"op": "status"})["ta"]
+        response = self.relay.call({"op": "status"})
+        ta = response.get("ta") if isinstance(response, dict) else None
+        if not isinstance(ta, dict) or ta.get("state") not in ("idle", "active", "unknown"):
+            raise RuntimeError("Invalid TA status")
+        return ta
 
     def reconcile(self):
         ta = self.inspect()
@@ -469,14 +505,88 @@ class Lab:
                 self.uploader.stop_preview()
             self.sync_snapshot()  # Also restore identical pixels after a preview.
 
+    def live_controller(self):
+        identity = self.state.get("controller")
+        if not identity or self.state.get("controller_starting") or not self.controller or self.controller.poll() is not None:
+            raise ControllerUnavailable("A live controller is required")
+        try:
+            actual = ControllerGroup.identify(self.controller.pid)
+        except OSError as exc:
+            raise ControllerUnavailable("Controller exited") from exc
+        if actual != identity:
+            raise ControllerUnavailable("Controller identity changed")
+        return identity
+
+    def attest(self, cmd):
+        s = self.state
+        # Persist the intent first. A lost TA reply consumes the one attempt.
+        prepayment = None
+        result = dict(command_id=cmd["command_id"], session_id=cmd["session_id"], type="attest", ta_state="unknown")
+        try:
+            challenge = cmd.get("opening_challenge")
+            if not isinstance(challenge, str) or not re.fullmatch("[0-9a-f]{64}", challenge):
+                raise ValueError("Invalid opening challenge")
+            with self.db_lock, self.db:
+                attempt = self.db.execute("""INSERT OR IGNORE INTO prepayment_attestations(session_id, challenge)
+                    SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM prepayment_attestations WHERE challenge=?)""",
+                    (cmd["session_id"], challenge, challenge)).rowcount
+            if attempt != 1:
+                raise ValueError("Attestation attempt already consumed")
+            if (self.fault or s.get("job_id") or self.lease or s.get("pending_command") or
+                    cmd.get("hardware_profile_sha256") != self.hardware.PROFILE_HASH):
+                raise ValueError("Invalid attestation request or active lease")
+            controller = self.live_controller()
+            result["ta_state"] = self.inspect()["state"]
+            if result["ta_state"] != "idle":
+                raise ValueError("TA must be idle")
+            evidence = self.relay.call({"op": "attest", "challenge_hex": challenge})["evidence_hex"]
+            att = self.hardware.verify_opening(evidence, challenge)
+            digest = hashlib.sha256(bytes.fromhex(evidence)).hexdigest()
+            prepayment = dict(session_id=cmd["session_id"], opening_challenge=challenge,
+                                   opening_attestation_hex=evidence, opening_attestation_hash=digest,
+                                   receipt_public_key=att.receipt_public_key.hex(), relay_tag=s["relay_tag"],
+                                   controller=controller)
+            result.update(opening_attestation_hex=evidence, opening_attestation_hash=digest)
+        except (ValueError, OSError, RuntimeError, KeyError):
+            result["attestation_error"] = "Unable to verify idle hardware attestation"
+        s["unsent_results"].append(result)
+        self.checkpoint(result, prepayment)
+
+    def dispatch_opening(self, cmd):
+        pre = verified_command_opening(cmd)
+        s, f = self.state, cmd["fields"]
+        evidence, challenge = cmd["opening_attestation_hex"], f["opening_challenge"]
+        controller = self.live_controller()
+        row = self.db.execute("SELECT data FROM prepayment_attestations WHERE session_id=?", (cmd["session_id"],)).fetchone()
+        cache = json.loads(row[0]) if row and row[0] else {}
+        expected = dict(session_id=cmd["session_id"], opening_attestation_hex=evidence, opening_challenge=challenge,
+                        opening_attestation_hash=f["opening_attestation_hash"], receipt_public_key=pre.receipt_public_key.hex(),
+                        relay_tag=s["relay_tag"], controller=controller)
+        if row and any(cache.get(key) != expected[key] for key in
+                ("session_id", "opening_attestation_hash", "opening_attestation_hex", "opening_challenge", "receipt_public_key")):
+            raise ValueError("Paid opening differs from cached pre-payment evidence")
+        if cache != expected:
+            challenge = os.urandom(32).hex()
+            evidence = self.relay.call({"op": "attest", "challenge_hex": challenge})["evidence_hex"]
+            dispatch = self.hardware.verify_opening(evidence, challenge)
+            if dispatch.receipt_public_key != pre.receipt_public_key:
+                raise ValueError("Receipt key changed before dispatch")
+            s.update(prepayment_attestation_hex=cmd["opening_attestation_hex"], prepayment_challenge_hex=f["opening_challenge"])
+        return challenge, evidence
+
     def execute(self, cmd):
         s = self.state
+        if cmd["type"] == "attest":
+            if not self.db.execute("SELECT 1 FROM commands WHERE id=?", (cmd["command_id"],)).fetchone():
+                self.attest(cmd)
+            return
         ta = self.inspect()
         if s["pending_command"] and s["pending_command"] != cmd:
             raise ValueError("Another command is pending")
         if cmd["type"] == "open_and_move" and not s.get("job_id"):
             if ta["state"] != "idle":
                 raise ValueError("TA already held")
+            verified_command_opening(cmd)
             s.update(session_id=cmd["session_id"], job_id=cmd["job_id"], scope_mask=cmd["scope_mask"],
                      customer_priv_hex=None, customer_xy_hex=None, opening_evidence_hex=None,
                      opening_challenge_hex=None, signed_agreement_hex=None, run_nonce_hex=None,
@@ -491,8 +601,13 @@ class Lab:
             return
         if cmd["type"] == "open_and_move" and cmd["move"] == "A":
             if s["phase"] == "claimed":
-                self.lease.open()
+                self.lease.open(*self.dispatch_opening(cmd))
             elif s["phase"] == "begin_job" and ta["state"] == "idle":
+                challenge, evidence = self.dispatch_opening(cmd)
+                self.lease.challenge = bytes.fromhex(challenge)
+                self.lease.evidence_hex = evidence
+                self.lease.att = self.hardware.verify_opening(evidence, challenge)
+                self.lease.save(opening_evidence_hex=evidence, opening_challenge_hex=challenge)
                 reply = self.relay.call({"op": "begin_job", "signed_agreement_hex": s["signed_agreement_hex"]})
                 self.lease.accept_opening(reply["receipt0_hex"])
             if not s["run_nonce_hex"]:
@@ -514,7 +629,7 @@ class Lab:
             if ack.get("ok") is not True:
                 raise ValueError("Worker did not acknowledge saved command result")
             s["unsent_results"].pop(0)
-            if result["ta_state"] == "idle":
+            if result.get("type") != "attest" and result["ta_state"] == "idle":
                 s["restart_required"] = True
             self.checkpoint()
         if s.get("restart_required"):
@@ -536,12 +651,19 @@ def serve(lab, origin, robot, token):
                     done, future = future, None
                     try:
                         done.result()
+                    except ControllerUnavailable:
+                        # Opening has not started a run. Reconnect and retry the durable command.
+                        lab.stop(inspect=False)
                     except Exception as exc:
                         lab.fault = True
                         print(f"Hardware command requires inspection: {exc}", file=sys.stderr, flush=True)
                 if not future:
                     # Drain durable results even if SSH or Isaac cannot start.
                     lab.deliver(endpoint, token)
+                    if (lab.relay and not lab.fault and not lab.state.get("run_nonce_hex") and
+                            (lab.controller is None or lab.controller.poll() is not None or
+                             lab.state.get("controller_starting"))):
+                        lab.stop(inspect=False)
                     if not lab.relay:
                         request_json(endpoint + "/poll", dict(ta_state="unknown", controller_ready=False), token)
                         try:
@@ -569,7 +691,7 @@ def serve(lab, origin, robot, token):
                         request_json(endpoint + "/result", json.loads(row[0]), token)
                     elif row:
                         lab.fault = True  # Pre-journal interrupted command.
-                    elif not lab.fault and (ready or cmd["type"] == "close"):
+                    elif cmd["type"] == "attest" or (not lab.fault and (ready or cmd["type"] == "close")):
                         if cmd["type"] == "open_and_move":
                             verify_payment(cmd, origin, robot)
                         future = executor.submit(lab.execute, cmd)

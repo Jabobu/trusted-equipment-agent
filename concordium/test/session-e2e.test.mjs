@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { registerHooks } from 'node:module';
@@ -12,17 +12,39 @@ import { runInNewContext } from 'node:vm';
 import { AccountAddress, CcdAmount, DataBlob, TransactionExpiry, BlockHash, TransactionHash, SequenceNumber, buildBasicAccountSigner } from '@concordium/web-sdk';
 import { CborMemo } from '@concordium/web-sdk/plt';
 import { browserCheckout } from '../worker/src/browser/checkout.js';
-import { CHECKOUT_JS, SESSION_TERMS_JS } from '../worker/src/browser-assets.mjs';
+import { DASHBOARD_JS, CHECKOUT_JS, SESSION_TERMS_JS, ATTESTATION_JS } from '../worker/src/browser-assets.mjs';
 import { toSignableSponsorTx } from '../worker/src/dashboard.mjs';
 import { Transaction } from '@concordium/web-sdk/transactions';
-import { createSyntheticV1Bundle, parsePlatformAttestationV1, parseReceiptV2 } from '../src/v1-receipts.mjs';
+import { createSyntheticHardware, createSyntheticV1Bundle, parsePlatformAttestationV1, parseReceiptV2 } from '../src/v1-receipts.mjs';
 import { runSessionClient } from '../src/session-client.mjs';
 import { purchaseTerms, recoveryId, signPurchase, signSessionPurchase } from '../src/payment.mjs';
 import { verifyFinalizedSession } from '../src/chain.mjs';
 import { NETWORK, SPONSOR, encode, sha256 } from '../src/config.mjs';
-import { registry, rpc, badge, owner, payTo, payer } from './registry-fixture.mjs';
+import { registry, rpc, cardFor, owner, payTo, payer } from './registry-fixture.mjs';
 
+import { endorsedCard, profileFile } from '../src/hardware-profile.mjs';
+import { hardwareProfileHash, measurements } from '../worker/src/browser/attestation.js';
+const badge = 'JyP9W8fzBUqMm3agL4cpQ';
+const hardware = createSyntheticHardware();
+const pin = JSON.parse(readFileSync(profileFile));
+const sample = parsePlatformAttestationV1(createSyntheticV1Bundle({ hardware }).platform_attestation_evidence_hex);
+for (const k of ['attestation_key_id','attestation_public_key','receipt_public_key','device_id']) pin[k] = sample[k].toString('hex');
+for (const k of measurements) pin.measurements[k] = sample[k].toString('hex');
+pin.commissioning_reference.preserved_receipt_xy_sha256 = sha256(sample.receipt_public_key).toString('hex');
+const pinHash = await hardwareProfileHash(pin);
+const testCard = JSON.parse(cardFor('https://lab.test'));
+const registryId = NETWORK + ':12802.0';
+testCard.capabilities.extensions = [{ uri: 'https://docs.concordium.com/a2a-extensions/concordium-badge/v1',
+  params: { tokenAddress: NETWORK + '/cis-2:' + badge, owner: { account: NETWORK + ':' + owner },
+    agentWallet: NETWORK + ':' + payTo, verify: 'Check the registry metadata hash.', contracts: { cis8004: registryId, cis8: NETWORK + ':12801.0' } } }];
+testCard.registrations = [{ agentId: 1655, agentRegistry: registryId }];
+const fixtureCard = await endorsedCard(testCard, pin);
+const fixtureHash = sha256(fixtureCard).toString('hex');
+const fixtureAssets = 'export const HARDWARE_PROFILE=' + JSON.stringify(pin) +
+  ', HARDWARE_PROFILE_SHA256=' + JSON.stringify(pinHash) + ', AGENT_CARD_TEXT=' + JSON.stringify(fixtureCard) + ';';
 const hook = registerHooks({ resolve(name, context, next) {
+  if (name === './assets.mjs' && context.parentURL.endsWith('robot-booking.mjs')) return {
+    shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(fixtureAssets) };
   if (name === 'cloudflare:workers') return { shortCircuit: true,
     url: 'data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx=ctx; this.env=env } }' };
   return next(name, context);
@@ -114,7 +136,25 @@ function setup(t, initializeDb) {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const json = async (...args) => { const res = await req(...args); assert.equal(res.status, 200); return res.json(); };
   const poll = (ta_state = 'idle') => json(internal + 'poll', 'POST', { ta_state, controller_ready: true }, bearer);
-  const reserve = (scope_mask = 3, headers = holder) => req(base + 'sessions', 'POST', { scope_mask }, headers);
+  const bundles = new Map();
+  const respondToAttest = async cmd => {
+    const { scope_mask } = book.transition('detail', cmd);
+    const full = createSyntheticV1Bundle({ hardware, challenge: cmd.opening_challenge, leaseIdHex: cmd.job_id,
+      scopeMask: scope_mask, includeMoveB: true, closed: true, includeAgreement: true });
+    full.source = 'jetson_optee_live';
+    bundles.set(cmd.job_id, full);
+    await json(internal + 'result', 'POST', { ...cmd, ta_state: 'idle',
+      opening_attestation_hex: full.platform_attestation_evidence_hex }, bearer);
+  };
+  const autoAttest = async (url, init) => {
+    const res = await fetchWorker(url, init);
+    if (new URL(url).pathname !== base + 'sessions' || res.status !== 202) return res;
+    await respondToAttest((await poll()).command);
+    if (controls.showPending) return res;
+    return fetchWorker(url, init);
+  };
+  const reserve = (scope_mask = 3, headers = holder) => autoAttest(origin + base + 'sessions', {
+    method: 'POST', headers, body: JSON.stringify({ scope_mask, opening_challenge: sha256(headers['X-Session-Secret']).toString('hex') }) });
   const postPay = (q, signed) => req(base + 'sessions/' + q.session_id + '/pay', 'POST', undefined,
     { ...holder, 'payment-signature': encode(signed.payment), 'x-purchase-commitment': encode(signed.commitment) });
   const sign = (q, overrides = {}) => signSessionPurchase(wallet, SequenceNumber.create(1),
@@ -129,7 +169,7 @@ function setup(t, initializeDb) {
       details: { type: 'transferWithMemo', memo: proxy.memo } }];
     return hash;
   };
-  return { approve, env, controls, node, req, json, fetchWorker, poll, reserve, postPay, sign,
+  return { approve, env, controls, node, req, json, fetchWorker: autoAttest, bundles, respondToAttest, poll, reserve, postPay, sign,
     restartBooking: () => { book = new RobotBookingDO(ctx, {}); }, corruptBlock: () => { raw[raw.length - 1] ^= 1; } };
 }
 
@@ -137,7 +177,7 @@ test('SQLite exclusive holds, offline admission, adaptive polling and unpaid exp
   const s = setup(t);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   assert.equal((await s.reserve()).status, 503);
-  assert.equal((await s.poll('active')).next_poll_ms, 12000);
+  assert.equal((await s.poll('active')).next_poll_ms, 5000);
   assert.equal((await s.reserve()).status, 503);
   await s.poll();
   assert.equal((await s.reserve(2)).status, 400);
@@ -166,15 +206,14 @@ test('settling survives hold expiry and pending retries, finalized memo mismatch
   const st = await s.json(base + 'status');
   assert.equal(st.active_session.payment_state, 'settling');
   assert.equal(st.rig_label, 'Offline · Session still held');
-  assert.equal((await s.postPay(q, signed)).status, 202);
+  assert.equal((await s.postPay(q, signed)).status, 409);
   s.controls.proxy = { memo: '00' };
   release.resolve();
   assert.equal((await pay).status, 202);
   assert.equal((await s.poll()).command, null);
   delete s.controls.proxy;
   assert.equal((await s.json(base + 'status')).booking_state, 'IN_USE');
-  assert.equal((await s.postPay(q, signed)).status, 200);
-  assert.equal((await s.postPay(q, signed)).status, 200);
+  assert.equal((await s.postPay(q, signed)).status, 409);
   assert.equal(s.controls.settle, 1);
   assert.equal((await s.poll()).command.type, 'open_and_move');
 });
@@ -200,7 +239,7 @@ test('wrong signed job or scope and wrong holder rejected before contacting faci
 
 test('Worker serves the exact browser module bytes with revalidation', async t => {
   const s = setup(t);
-  for (const [file, exported] of [['checkout.js', CHECKOUT_JS], ['session-terms.js', SESSION_TERMS_JS]]) {
+  for (const [file, exported] of [['dashboard.js', DASHBOARD_JS], ['checkout.js', CHECKOUT_JS], ['session-terms.js', SESSION_TERMS_JS], ['attestation.js', ATTESTATION_JS]]) {
     const source = await readFile(new URL('../worker/src/browser/' + file, import.meta.url));
     assert.deepEqual(Buffer.from(exported), source);
     const response = await s.req('/' + file);
@@ -279,8 +318,11 @@ test('legacy snapshot migrates in place and stale preview PUTs preserve checked 
 });
 
 test('dashboard follows motion cadence and swaps only the newest loaded snapshot', async t => {
-  const html = await (await setup(t).req('/')).text();
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const service = setup(t);
+  const page = await service.req('/');
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self';/);
+  assert.doesNotMatch(await page.text(), /<script(?:\s[^>]*)?>(?!<\/script>)/);
+  const script = await (await service.req('/dashboard.js')).text();
   const elements = new Map(), images = [];
   const element = () => ({ append() {}, replaceChildren(child) { this.child = child; } });
   const document = {
@@ -334,7 +376,7 @@ test('dashboard follows motion cadence and swaps only the newest loaded snapshot
 });
 
 async function buyer(t, s) {
-  const results = registry(origin);
+  const results = registry(origin, { card: fixtureCard, badge, tokenId: '1655' });
   const fetchImpl = async (url, init) => {
     const path = new URL(url).pathname;
     if (path === '/mcp') return Response.json(rpc(JSON.parse(init.body), results));
@@ -345,8 +387,9 @@ async function buyer(t, s) {
     trustedFeePayer: SPONSOR, loadSigner: () => wallet, node: s.node, dataDir: await mkdtemp(join(tmpdir(), 'robot-buyer-')) };
 }
 
-test('tamper probe refuses before wallet access with no reservation or payment', async t => {
+test('tamper probe refuses before wallet access without reserving the rig', async t => {
   const s = setup(t);
+  await s.poll();
   let loads = 0;
   const result = await runSessionClient('refuse-demo', { ...await buyer(t,s), tamperPayto: payer,
     loadSigner() { loads++; throw Error('wallet accessed'); } });
@@ -354,6 +397,7 @@ test('tamper probe refuses before wallet access with no reservation or payment',
   assert.match(result.reason, /payTo/);
   assert.equal(loads, 0);
   assert.equal((await s.json(base + 'status')).booking_state, 'AVAILABLE');
+  assert.equal((await s.poll()).command, null);
   assert.equal(s.controls.verify, 0);
 });
 
@@ -368,7 +412,7 @@ test('buyer CLI signs, verifies exact finalized block item and receipt chain thr
     assert.equal((await s.poll()).command.command_id, command.command_id);
     lastCommand = command;
     commands.push(command.type);
-    full ??= createSyntheticV1Bundle({ leaseIdHex: command.job_id, includeMoveB: true, closed: true, includeAgreement: true });
+    full ??= s.bundles.get(command.job_id);
     const bundle = { ...full, source: 'jetson_optee_live', receipts: full.receipts.slice(0, command.move === 'A' ? 2 : 3) };
     if (command.type !== 'close') delete bundle.terminal_receipt;
     const result = { ...command, bundle, verdict: 'CONFORMANT', ta_state: 'active' };
@@ -385,8 +429,8 @@ test('buyer CLI signs, verifies exact finalized block item and receipt chain thr
   assert.equal(journal.payment.payload.signedTransaction.payload.memo.slice(0,16), '004bd81858477845');
   assert.equal(lastCommand.fields.job_id, journal.job_id);
   assert.equal(a.evidence.receiptCount, 2);
-  assert.equal(a.status, 'MOVE_VERIFIED_SELF_CONSISTENT');
-  assert.equal(a.hardware_anchored, false);
+  assert.equal(a.status, 'MOVE_VERIFIED_ANCHORED');
+  assert.equal(a.verification_level, 'hardware_pinned_operator');
   t.mock.timers.tick(35001);
   const held = await s.json(base + 'status');
   assert.equal(held.booking_state,'IN_USE');
@@ -416,7 +460,7 @@ test('buyer CLI signs, verifies exact finalized block item and receipt chain thr
   assert.equal((await s.reserve(3, { 'X-Session-Secret': '07'.repeat(32) })).status, 503);
   assert.deepEqual(commands, ['open_and_move','move','close']);
   assert.equal((await s.json(base + 'status')).recent_sessions.length, 1);
-  assert.equal((await s.poll()).next_poll_ms, 12000);
+  assert.equal((await s.poll()).next_poll_ms, 5000);
   s.corruptBlock();
   await assert.rejects(verifyFinalizedSession(journal, a.transaction, s.node));
 });
@@ -433,7 +477,9 @@ test('scope, holder authorization and idle TTL apply after confirmed motion only
   const { command, booking_state } = await s.poll('active');
   assert.equal(booking_state, 'IN_USE');
   assert.equal(command.type, 'open_and_move');
-  const bundle = createSyntheticV1Bundle({ leaseIdHex: q.job_id, scopeMask: 1 });
+  const full = s.bundles.get(q.job_id);
+  const bundle = { ...full, receipts: full.receipts.slice(0, 2) };
+  delete bundle.terminal_receipt;
   await s.json(internal + 'result', 'POST', { session_id: q.session_id, command_id: command.command_id,
     bundle, verdict: 'CONFORMANT', ta_state: 'active' }, bearer);
   const moveB = { move: 'B', idempotency_key: 'B' };
@@ -447,18 +493,30 @@ test('scope, holder authorization and idle TTL apply after confirmed motion only
   assert.equal((await s.reserve()).status, 409);
 });
 
-test('Python relay verifies the SDK memo from either proxy endpoint before hardware access', async t => {
+for (const mode of ['CLI', 'browser']) test('Python relay verifies the v2 ' + mode + ' memo on both proxy endpoints', async t => {
   const s = setup(t);
   await s.poll();
   const q = await (await s.reserve()).json();
-  const signed = await s.sign(q);
-  assert.equal((await s.postPay(q, signed)).status, 200);
+  let memo;
+  if (mode === 'CLI') {
+    const signed = await s.sign(q);
+    assert.equal((await s.postPay(q, signed)).status, 200);
+    memo = signed.payment.payload.signedTransaction.payload.memo;
+  } else {
+    const path = base + 'sessions/' + q.session_id;
+    const prepared = await s.json(path + '/prepare', 'POST', { sender: payer }, holder);
+    await s.json(path + '/submit', 'POST', { transaction: await s.approve() }, holder);
+    memo = prepared.transaction.payload.memo;
+  }
   const { command } = await s.poll();
-  const python = spawnSync('python3', ['-B', '-c', `
-import json, sys
+  const localPython = fileURLToPath(new URL('../.venv/bin/python', import.meta.url));
+  const python = spawnSync(process.env.V1_PYTHON || (existsSync(localPython) ? localPython : 'python3'), ['-B', '-c', `
+import hashlib, json, sys
 from unittest.mock import patch
 import lab_relay as relay
-cmd, wire = json.loads(sys.argv[1])
+import step1_proof_of_life as hw
+cmd, wire, hw.HARDWARE_PROFILE = json.loads(sys.argv[1])
+hw.PROFILE_HASH = hashlib.sha256(json.dumps(hw.HARDWARE_PROFILE, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 tx = cmd["transaction"]
 status = dict(status="finalized", outcome="success", transactionHash=tx, sender=cmd["payer"],
               to=cmd["fields"]["pay_to"], amount="10000", sponsor={"sponsor": cmd["fields"]["fee_payer"]})
@@ -473,7 +531,16 @@ for response in [dict(status, memo=wire), dict(status, memo="00"), dict(status, 
         except ValueError:
             continue
         raise AssertionError("invalid transfer accepted")
-`, JSON.stringify([command, signed.payment.payload.signedTransaction.payload.memo])], { cwd: fileURLToPath(new URL('../py/', import.meta.url)), timeout: 10000,
+for key in ("opening_challenge", "opening_attestation_hash", "hardware_profile_sha256", "v"):
+    changed = dict(cmd, fields=dict(cmd["fields"], **{key: 1 if key == "v" else "00" * 32}))
+    with patch.object(relay, "request_json", return_value=dict(status, memo=wire[4:])) as proxy:
+        try:
+            relay.verify_payment(changed, "https://lab.test", "cell-1")
+        except ValueError:
+            proxy.assert_not_called()
+            continue
+        raise AssertionError("invalid hardware commitment accepted")
+`, JSON.stringify([command, memo, pin])], { cwd: fileURLToPath(new URL('../py/', import.meta.url)), timeout: 10000,
     env: { ...process.env, PAY_TO: payTo, FEE_PAYER: SPONSOR, PRICE_MICRO_CCD: '10000' }, encoding: 'utf8' });
   assert.equal(python.status, 0, python.stderr);
 });
@@ -624,14 +691,15 @@ for (const browser of [false, true]) test('workerd session checkout with ' + (br
   const dir = await mkdtemp(join(tmpdir(), 'step2-workerd-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'browser'));
-  const names = ['index.mjs', 'assets.mjs', 'browser-assets.mjs', 'agent-guide.mjs', 'dashboard.mjs',
-    'robot-booking.mjs', 'session-payment.mjs', 'worker-payment.mjs', 'browser/session-terms.js'];
+  const names = ['a2a-discovery.mjs', 'index.mjs', 'assets.mjs', 'browser-assets.mjs', 'agent-guide.mjs', 'dashboard.mjs',
+    'robot-booking.mjs', 'session-payment.mjs', 'worker-payment.mjs', 'browser/attestation.js', 'browser/session-terms.js'];
   for (const name of names) await copyFile(new URL('../worker/src/' + name, import.meta.url), join(dir, name));
+  await writeFile(join(dir, 'assets.mjs'), fixtureAssets + 'export const INITIAL_REPORTS=[], AGENT_GUIDE_TEMPLATE="";');
   await copyFile(new URL('./workerd-payment.mjs', import.meta.url), join(dir, 'entry.mjs'));
   const fields = s.env.ROBOT_BOOKING.getByName().transition('detail', quote).fields;
   const resource = origin + base + 'sessions/' + quote.session_id + '/quote/' + sha256(JSON.stringify(fields)).toString('hex');
   const prepared = await fizzlPrepare({ paymentRequirements: quote.accepts[0], sender: payer, resource });
-  const bundle = createSyntheticV1Bundle({ leaseIdHex: quote.job_id, includeMoveB: true, closed: true });
+  const bundle = s.bundles.get(quote.job_id);
   await writeFile(join(dir, 'fixture.json'), JSON.stringify({ browser, quote, signed, fields, secret, prepared, bundle }));
   const { compatibility_date } = JSON.parse(await readFile(new URL('../worker/wrangler.jsonc', import.meta.url)));
   const modules = ['entry.mjs', ...names].map(name => `(name="${name}", esModule=embed "${name}")`);
@@ -685,7 +753,9 @@ for (const recover of [false, true]) test('sponsor-first session, SDK parity, mo
   const terms_hash = sha256(JSON.stringify(prepared.fields)).toString('hex');
   assert.equal(prepared.quote_resource, origin + s.path + '/quote/' + terms_hash);
   const { session_id, job_id, scope_mask, hold_expires_at, fields, accepts } = prepared;
-  assert.deepEqual(await s.json(s.path + '/quote/' + terms_hash), { session_id, job_id, scope_mask, hold_expires_at, fields, accepts, terms_hash });
+  assert.deepEqual(await s.json(s.path + '/quote/' + terms_hash), { v: 2, session_id, job_id, scope_mask, hold_expires_at, fields, accepts, terms_hash, attestation_state: 'verified',
+    opening_challenge: fields.opening_challenge, opening_attestation_hex: s.quote.opening_attestation_hex,
+    opening_attestation_hash: fields.opening_attestation_hash, hardware_profile_sha256: pinHash });
   assert.equal((await s.req(s.path + '/quote/' + 'ff'.repeat(32))).status, 404);
   const publicData = await s.json(s.path);
   for (const key of ['prepare_ticket', 'prepare_resource', 'prepare_receipt', 'prepared_transaction', 'expected_memo'])
@@ -700,9 +770,9 @@ for (const recover of [false, true]) test('sponsor-first session, SDK parity, mo
   const settled = await (await s.post('submit', submission)).json();
   assert.equal(settled.booking_state, 'IN_USE');
   assert.equal(settled.transaction, transaction);
-  assert.deepEqual(await (await s.prepare()).json(), settled);
+  assert.equal((await s.prepare()).status, 409);
   assert.deepEqual(await (await s.post('submit')).json(), settled);
-  const full = createSyntheticV1Bundle({ leaseIdHex: job_id, includeMoveB: true, closed: true });
+  const full = s.bundles.get(job_id);
   for (const type of ['open_and_move', 'move', 'close']) {
     if (type === 'move') assert.equal((await s.post('moves', { move: 'B', idempotency_key: 'run-b' })).status, 200);
     if (type === 'close') assert.equal((await s.post('close')).status, 200);
@@ -760,7 +830,7 @@ for (const late of [false, true]) test('cancelled browser approval ' + (late ? '
   s.controls.history = () => [];
   s.controls.nonce = { allFinal: true, nonce: 1 };
   t.mock.timers.tick(120001);
-  assert.deepEqual(await (await s.prepare()).json(), prepared);
+  assert.equal((await s.prepare()).status, 409);
   if (late) await s.approve();
   t.mock.timers.tick(6000);
   if (late) {
@@ -775,7 +845,7 @@ for (const late of [false, true]) test('cancelled browser approval ' + (late ? '
     s.controls.nonce.allFinal = true;
     const unused = { session_id: s.quote.session_id, payment_state: 'unused' };
     assert.deepEqual(await (await s.post('submit')).json(), unused);
-    assert.deepEqual(await (await s.prepare()).json(), unused);
+    assert.equal((await s.prepare()).status, 409);
     assert.equal((await s.json(base + 'status')).booking_state, 'AVAILABLE');
   }
   assert.equal(s.controls.prepares, 1);
@@ -783,8 +853,9 @@ for (const late of [false, true]) test('cancelled browser approval ' + (late ? '
 
 function browserPage(t, s) {
   const key = 'cell1_browser_sessions_v1', storage = new Map(), elements = new Map(), calls = [];
-  const registryData = { badge_valid: true, issues: [], on_chain: {
-    status: 'Active', owner_account: payTo, agent_uri: origin + '/.well-known/agent-card.json' } };
+  const registryData = { badge_valid: true, issues: [], token_id: 1655, network: 'testnet', token_address: badge,
+    card_sha256: fixtureHash, on_chain: { metadata_hash_hex: fixtureHash,
+    status: 'Active', owner_account: owner, agent_wallet: payTo, agent_uri: origin + '/.well-known/agent-card.json' } };
   const controls = { chain: NETWORK.slice(4), registryData, calls };
   const listeners = new Map();
   const globals = { Option: class { constructor(text, value) { Object.assign(this, { text, value }); } },
@@ -798,8 +869,10 @@ function browserPage(t, s) {
       calls.push({ path, ...options });
       controls.beforeFetch?.(path);
       if (path === 'https://agent-registry-mcp.concordium.com/v1/check-badge/' + badge) return Response.json(registryData);
+      if (path === '/.well-known/agent-card.json') return new Response(fixtureCard);
       const res = await s.fetchWorker(origin + path, options);
       controls.afterFetch?.(path);
+      if (controls.quoteChange && path.includes('/quote/')) return Response.json({ ...await res.json(), ...controls.quoteChange });
       if (controls.tamper && path.endsWith('/prepare')) {
         const data = await res.json();
         controls.tamper(data);
@@ -835,7 +908,8 @@ test('provider and sponsor cannot reserve, then a buyer added to the allowlist c
   window.concordium.requestAccounts = () => granted;
   window.concordium.getMostRecentlySelectedAccount = () => granted[0];
   await page.load();
-  for (const forbidden of [payTo, SPONSOR]) {
+  const alias = address => AccountAddress.toBase58(AccountAddress.getAlias(AccountAddress.fromBase58(address), 7));
+  for (const forbidden of [payTo, SPONSOR, alias(payTo), alias(SPONSOR)]) {
     granted = [forbidden];
     await click('wallet-connect');
     assert.equal(el('wallet-account').textContent, forbidden);
@@ -971,7 +1045,7 @@ test('dashboard connects without reserving, retries cancellation and restores th
 
   const { registryData } = controls;
   for (const [obj, key, value] of [[registryData, 'issues', ['invalid']], [registryData, 'badge_valid', false],
-    [registryData.on_chain, 'status', 'Inactive'], [registryData.on_chain, 'owner_account', payer],
+    [registryData.on_chain, 'status', 'Inactive'], [registryData.on_chain, 'agent_wallet', payer],
     [registryData.on_chain, 'agent_uri', 'https://other.test']]) {
     const original = obj[key];
     obj[key] = value;
@@ -1007,7 +1081,7 @@ test('dashboard connects without reserving, retries cancellation and restores th
   assert.equal(el('end-session').disabled, false);
   assert.equal(el('run-b').disabled, true);
   const { command } = await s.poll();
-  const full = createSyntheticV1Bundle({ leaseIdHex: command.job_id, includeMoveB: true, closed: true });
+  const full = s.bundles.get(command.job_id);
   const finish = async (cmd, length, close = false) => {
     const bundle = { ...full, receipts: full.receipts.slice(0, length) };
     if (!close) delete bundle.terminal_receipt;
@@ -1057,7 +1131,13 @@ test('dashboard persists the returned wallet hash and submits it on reload', asy
   const saved = page.saved();
   assert.match(saved.tx_hash, /^[0-9a-f]{64}$/);
   assert.equal(saved.scope_mask, 1);
+  page.controls.calls.length = 0;
+  page.controls.send = () => assert.fail('A submitted transfer must never reopen the wallet');
   await page.load();
+  assert.ok(page.controls.calls.some(call => call.path.includes('/check-badge/')));
+  assert.ok(page.controls.calls.some(call => call.path === '/.well-known/agent-card.json'));
+  assert.ok(page.controls.calls.some(call => call.path.includes('/quote/')));
+  assert.ok(!page.controls.calls.some(call => call.path.endsWith('/prepare')));
   assert.deepEqual(JSON.parse(page.controls.calls.at(-1).body), { transaction: saved.tx_hash });
   assert.equal(page.el('end-session').disabled, false);
   assert.equal(page.el('run-b').disabled, true);
@@ -1102,7 +1182,7 @@ for (const interrupt of ['reservation response', 'prepare request', 'expired hol
     };
     await page.click('browser-rent');
     const { session_id, secret } = page.saved();
-    assert.deepEqual(beforeReserve, { session_id, secret, payer, scope_mask: 3, reserved: false,
+    assert.deepEqual(beforeReserve, { session_id, secret, payer, opening_challenge: page.saved().opening_challenge, card_sha256: fixtureHash, scope_mask: 3, reserved: false,
       prepared: false, tx_hash: null, expiry: null, created_at: Date.now() });
     assert.equal(recoveryId(secret), session_id);
     assert.equal(page.saved().reserved, interrupt !== 'reservation response');
@@ -1122,7 +1202,7 @@ for (const interrupt of ['reservation response', 'prepare request', 'expired hol
     await page.click('retry-wallet');
     assert.match(page.saved().tx_hash, /^[0-9a-f]{64}$/);
     assert.equal(page.saved().prepared, true);
-    assert.equal(page.controls.calls.filter(call => call.path === base + 'sessions').length, 1);
+    assert.equal(page.controls.calls.filter(call => call.path === base + 'sessions').length, interrupt === 'reservation response' ? 2 : 1);
   });
 }
 
@@ -1293,4 +1373,396 @@ test('dashboard keeps a cancelled hold until the proxy proves it unused', async 
   await page.controls.tick();
   assert.deepEqual(page.records(), { [other.session_id]: other });
   assert.match(page.el('checkout-message').textContent, /expired unused/);
+});
+
+for (const outcome of ['verified','wrong hardware','expired','wrong nonce']) {
+  test('one pre-payment command per hold, with both payment paths gated: ' + outcome, async t => {
+    const s = setup(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    await s.poll();
+    const challenge = '45'.repeat(32);
+    const reserve = (nonce = challenge, scope_mask = 3) =>
+      s.req(base + 'sessions', 'POST', { scope_mask, opening_challenge: nonce }, holder);
+    for (const nonce of [null, '', 'AA'.repeat(32), 'a'.repeat(63), {}, 23])
+      assert.equal((await reserve(nonce)).status, 400);
+    assert.equal((await s.req(base + 'sessions', 'POST', {}, holder)).status, 400);
+    const res = await reserve();
+    assert.equal(res.status, 202);
+    assert.equal(res.headers.get('payment-required'), null);
+    const hold = await res.json(), path = base + 'sessions/' + hold.session_id;
+    const cmd = (await s.poll()).command;
+    assert.deepEqual(cmd, { command_id: cmd.command_id, type: 'attest', job_id: hold.job_id,
+      session_id: hold.session_id, opening_challenge: challenge, hardware_profile_sha256: pinHash });
+    assert.equal((await reserve('01'.repeat(32))).status, 409);
+    assert.equal((await reserve(challenge, 1)).status, 409);
+    s.restartBooking();
+    assert.deepEqual(await (await reserve()).json(), hold);
+    assert.deepEqual((await s.poll()).command, cmd);
+    const blocked = async () => {
+      for (const action of ['pay','prepare'])
+        assert.equal((await s.req(path + '/' + action, 'POST', { sender: payer }, holder)).status, 409);
+      assert.equal(s.controls.verify + s.controls.prepares + s.controls.settle, 0);
+    };
+    await blocked();
+    const options = { hardware, challenge };
+    if (outcome === 'wrong hardware') delete options.hardware;
+    if (outcome === 'wrong nonce') options.challenge = '12'.repeat(32);
+    const evidence = createSyntheticV1Bundle(options).platform_attestation_evidence_hex;
+    const result = { ...cmd, ta_state: 'idle', opening_attestation_hex: evidence };
+    const submit = body => s.req(internal + 'result', 'POST', body, bearer);
+    assert.equal((await submit({ ...result, command_id: 'wrong' })).status, 409);
+    if (outcome === 'expired') t.mock.timers.tick(120001);
+    const ack = await (await submit(result)).json();
+    assert.equal(ack.attestation_state, outcome === 'verified' ? 'verified' : 'failed');
+    assert.deepEqual(await (await submit(result)).json(), ack);
+    const detail = await s.json(path);
+    assert.equal(detail.attestation_attempts, 1);
+    assert.equal((await s.poll()).command, null);
+    if (outcome === 'verified') {
+      const quote = await (await reserve()).json();
+      assert.equal(quote.v, 2);
+      assert.equal(quote.opening_attestation_hash, sha256(Buffer.from(evidence, 'hex')).toString('hex'));
+      assert.deepEqual(quote, await (await reserve()).json());
+      assert.equal(detail.attested_receipt_public_key, pin.receipt_public_key);
+      t.mock.timers.tick(120001);
+    } else {
+      assert.equal(detail.booking_state, 'EXPIRED');
+      assert.ok(detail.attestation_error);
+      assert.equal(detail.fields, undefined);
+    }
+    assert.equal((await reserve()).status, 410);
+    await blocked();
+  });
+}
+
+test('buyer refuses a different independent hardware profile before reserving or loading a wallet', async t => {
+  const s = setup(t);
+  const options = await buyer(t, s);
+  const result = await runSessionClient('rent', { ...options, hardwareProfileFile: profileFile,
+    loadSigner() { assert.fail('Wallet should not load'); } });
+  assert.deepEqual(result, { status: 'REFUSED_BEFORE_SIGNING', reason: 'Buyer hardware profile mismatch' });
+  assert.equal((await s.json(base + 'status')).booking_state, 'AVAILABLE');
+});
+
+test('independent buyer journals the verified quote before signing and audits restart receipt continuity', async t => {
+  const s = setup(t);
+  await s.poll();
+  const options = await buyer(t, s), profilePath = join(options.dataDir, 'pin.json');
+  await writeFile(profilePath, JSON.stringify(pin));
+  let id;
+  const result = await runSessionClient('rent', { ...options, hardwareProfileFile: profilePath, onJournal: key => { id = key; },
+    loadSigner: async () => {
+      const record = JSON.parse(await readFile(join(options.dataDir, 'sessions', id + '.json')));
+      assert.equal(record.hardware_profile_sha256, pinHash);
+      assert.equal(record.attested_receipt_public_key, pin.receipt_public_key);
+      assert.equal(record.payment, undefined);
+      assert.deepEqual(record.hardware_profile, pin);
+      return wallet;
+    },
+    sleep: async () => {
+      const { command } = await s.poll();
+      const dispatch = createSyntheticV1Bundle({ leaseIdHex: command.job_id, hardware, includeAgreement: true });
+      const bundle = { ...dispatch, source: 'jetson_optee_live', prepayment_attestation_hex: command.opening_attestation_hex,
+        prepayment_challenge_hex: command.fields.opening_challenge };
+      await s.json(internal + 'result', 'POST', { ...command, verdict: 'CONFORMANT', ta_state: 'active', bundle }, bearer);
+    } });
+  assert.equal(result.verification_level, 'hardware_pinned_buyer');
+  const record = JSON.parse(await readFile(join(options.dataDir, 'sessions', id + '.json')));
+  const detail = await s.json(base + 'sessions/' + id);
+  const { verifySessionEvidence } = await import('../src/session-client.mjs');
+  for (const changes of [{ prepayment_attestation_hex: undefined }, { prepayment_challenge_hex: '00'.repeat(32) },
+    { receipt_public_key: '00'.repeat(64) }, { platform_attestation_evidence_hex: createSyntheticV1Bundle().platform_attestation_evidence_hex }])
+    await assert.rejects(verifySessionEvidence(record, { ...detail, bundle: { ...detail.bundle, ...changes } }));
+});
+
+test('restored browser checkout revalidates card bytes, evidence and the immutable quote before preparing or prompting', async t => {
+  const s = setup(t);
+  await s.poll();
+  const page = browserPage(t, s);
+  let prompts = 0;
+  page.controls.send = () => { prompts++; throw Error('Cancelled'); };
+  await page.load();
+  await page.click('wallet-connect');
+  await page.click('browser-rent');
+  assert.equal(prompts, 1);
+  await page.load();
+  await page.click('wallet-connect');
+  const { registryData } = page.controls;
+  for (const key of ['card_sha256', 'metadata_hash_hex']) {
+    const source = key === 'card_sha256' ? registryData : registryData.on_chain;
+    source[key] = 'ff'.repeat(32);
+    await page.click('retry-wallet');
+    assert.match(page.el('checkout-message').textContent, /Agent Card SHA-256/);
+    source[key] = fixtureHash;
+  }
+  for (const change of [{ opening_attestation_hash: 'ff'.repeat(32) }, { opening_attestation_hex: '00'.repeat(442) },
+    { opening_challenge: '00'.repeat(32) }, { hardware_profile_sha256: 'ff'.repeat(32) }, { terms_hash: 'ff'.repeat(32) }]) {
+    page.controls.quoteChange = change;
+    await page.click('retry-wallet');
+    assert.equal(prompts, 1);
+  }
+  assert.equal(page.controls.calls.filter(call => call.path.endsWith('/prepare')).length, 1);
+});
+
+for (const client of ['CLI','browser']) test(client + ' retries pending attestation with the original nonce', async t => {
+  const s = setup(t);
+  s.controls.showPending = true;
+  await s.poll();
+  const requests = [];
+  if (client === 'CLI') {
+    const options = await buyer(t, s);
+    await assert.rejects(runSessionClient('rent', { ...options, sleep: async () => {},
+      loadSigner() { throw Error('reached signer'); }, fetchImpl(url, init) {
+        if (new URL(url).pathname === base + 'sessions') requests.push(JSON.parse(init.body));
+        return options.fetchImpl(url, init);
+      } }), /reached signer/);
+  } else {
+    const page = browserPage(t, s);
+    page.controls.send = () => { throw Error('Cancelled'); };
+    await page.load();
+    await page.click('wallet-connect');
+    await page.click('browser-rent');
+    assert.equal(page.saved().prepared, true);
+    requests.push(...page.controls.calls.filter(c => c.path === base + 'sessions').map(c => JSON.parse(c.body)));
+  }
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.match(requests[0].opening_challenge, /^[0-9a-f]{64}$/);
+});
+
+test('buyer rejects altered quote evidence before signing even when the header agrees with the body', async t => {
+  const s = setup(t);
+  await s.poll();
+  const options = await buyer(t, s);
+  const result = await runSessionClient('rent', { ...options, async fetchImpl(url, init) {
+    const res = await options.fetchImpl(url, init);
+    if (res.status !== 402) return res;
+    const q = { ...await res.json(), opening_attestation_hash: '00'.repeat(32) };
+    return Response.json(q, { status: 402, headers: { 'payment-required': encode(q) } });
+  }, loadSigner() { assert.fail('Wallet should not load'); } });
+  assert.equal(result.status, 'REFUSED_BEFORE_SIGNING');
+  assert.match(result.reason, /attestation hash mismatch/);
+  assert.equal(s.controls.verify, 0);
+});
+
+test('a consumed nonce survives failure and restart, and failed holds count toward cooldown', async t => {
+  const s = setup(t);
+  await s.poll();
+  const reserve = (n, h) => s.req(base + 'sessions', 'POST', { opening_challenge: n.repeat(32) },
+    { 'X-Session-Secret': h.repeat(32) });
+  const failAttempt = async () => {
+    const cmd = (await s.poll()).command;
+    const evidence = createSyntheticV1Bundle({ hardware, challenge: cmd.opening_challenge }).platform_attestation_evidence_hex;
+    const result = { ...cmd, ta_state: 'idle', opening_attestation_hex: evidence };
+    const ack = await s.json(internal + 'result', 'POST', { ...result, attestation_error: 'failed' }, bearer);
+    assert.equal(ack.attestation_state, 'failed');
+    assert.deepEqual(await s.json(internal + 'result', 'POST', result, bearer), ack);
+  };
+  assert.equal((await reserve('11', '33')).status, 202);
+  await failAttempt();
+  s.restartBooking();
+  assert.equal((await reserve('11', '44')).status, 409);
+  assert.equal((await s.poll()).command, null);
+  assert.equal((await reserve('22', '44')).status, 202);
+  await failAttempt();
+  assert.equal((await reserve('55', '66')).status, 429);
+});
+
+for (const action of ['pay', 'prepare']) test(action + ' rejects corrupt persisted evidence before facilitator access', async t => {
+  let db;
+  const s = setup(t, sql => { db = sql; });
+  await s.poll();
+  const q = await (await s.reserve()).json();
+  const signed = await s.sign(q);
+  const original = db.prepare('SELECT data FROM sessions WHERE id=?').get(q.session_id).data;
+  for (const edit of [
+    row => { delete row.opening_attestation_hex; },
+    row => { row.opening_attestation_hex = '00'.repeat(442); },
+    row => { row.opening_attestation_hash = '11'.repeat(32); },
+    row => { row.fields.opening_challenge = '11'.repeat(32); },
+    row => { row.attested_receipt_public_key = '11'.repeat(64); },
+  ]) {
+    const changed = JSON.parse(original);
+    edit(changed);
+    db.prepare('UPDATE sessions SET active=1, data=? WHERE id=?').run(JSON.stringify(changed), q.session_id);
+    const hash = sha256(JSON.stringify(q.fields)).toString('hex');
+    if (changed.attested_receipt_public_key === pin.receipt_public_key)
+      assert.equal((await s.req(base + 'sessions/' + q.session_id + '/quote/' + hash)).status, 404);
+    const response = action === 'pay' ? await s.postPay(q, signed) :
+      await s.req(base + 'sessions/' + q.session_id + '/prepare', 'POST', { sender: payer }, holder);
+    assert.equal(response.status, 409);
+    assert.equal((await s.json(base + 'status')).booking_state, 'AVAILABLE');
+  }
+  assert.equal(s.controls.verify + s.controls.prepares + s.controls.settle, 0);
+});
+
+test('an in-flight prepare must still own the exact opening and an unexpired hold when it claims', async t => {
+  for (const problem of ['changed evidence', 'exact expiry']) await t.test(problem, async t => {
+    let db;
+    const s = setup(t, sql => { db = sql; });
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    await s.poll();
+    const q = await (await s.reserve()).json();
+    s.controls.onPreparing = () => {
+      if (problem === 'exact expiry') t.mock.timers.tick(q.hold_expires_at - Date.now());
+      else db.prepare("UPDATE sessions SET data=json_set(data,'$.opening_attestation_hex','00') WHERE id=?").run(q.session_id);
+    };
+    assert.equal((await s.req(base + 'sessions/' + q.session_id + '/prepare', 'POST', { sender: payer }, holder)).status, 409);
+    assert.equal((await s.json(base + 'sessions/' + q.session_id)).payment_state, 'unpaid');
+  });
+});
+
+test('archived v1 rows expose a readable detail and immutable quote without internal state', async t => {
+  let db;
+  const s = setup(t, sql => { db = sql; });
+  const { sessionPurchaseTermsV1, checkSessionAuthorization } = await import('../src/payment.mjs');
+  await s.poll();
+  const q = await (await s.reserve()).json();
+  const fields = sessionPurchaseTermsV1(origin, 'cell-1', q.session_id, q.job_id, 3, q.hold_expires_at, q.accepts[0]);
+  const old = { ...q, fields, booking_state: 'RESERVED', payment_state: 'unpaid', secret: 'private',
+    preparing_token: 'private', command: { command_id: 'private' } };
+  for (const k of ['v', 'attestation_state', 'opening_challenge', 'opening_attestation_hash', 'opening_attestation_hex',
+    'hardware_profile_sha256']) delete old[k];
+  db.prepare('UPDATE sessions SET data=? WHERE id=?').run(JSON.stringify(old), q.session_id);
+  s.restartBooking();
+  const path = base + 'sessions/' + q.session_id;
+  const detail = await s.json(path);
+  assert.deepEqual(detail.moves, []);
+  assert.deepEqual((await s.json(base + 'status')).active_session, detail);
+  const quote = await s.json(path + '/quote/' + sha256(JSON.stringify(fields)).toString('hex'));
+  assert.equal(quote.v, 1);
+  assert.deepEqual(quote.fields, fields);
+  for (const obj of [quote, detail]) for (const key of ['secret', 'command', 'preparing_token'])
+    assert.equal(Object.hasOwn(obj, key), false);
+  const signed = await signPurchase(wallet, SequenceNumber.create(1), fields, q.accepts[0], q.resource);
+  assert.ok(checkSessionAuthorization(signed.payment, signed.commitment, fields));
+  assert.throws(() => signSessionPurchase(wallet, SequenceNumber.create(1), fields, q.accepts[0], q.resource));
+  assert.equal((await s.postPay(q, signed)).status, 409);
+});
+
+test('the Worker accepts only the paid receipt key and verified co-signatures on relay completion', async t => {
+  const s = await browserHold(t);
+  await s.prepare();
+  await s.post('submit', { transaction: await s.approve() });
+  const { command } = await s.poll();
+  const full = s.bundles.get(command.job_id);
+  const bundle = { ...full, receipts: full.receipts.slice(0, 2) };
+  delete bundle.terminal_receipt;
+  const post = b => s.req(internal + 'result', 'POST', { ...command, ta_state: 'active', verdict: 'CONFORMANT', bundle: b }, bearer);
+  for (const invalid of [
+    { ...bundle, platform_attestation_evidence_hex: createSyntheticV1Bundle({ hardware }).platform_attestation_evidence_hex },
+    { ...bundle, receipts: [bundle.receipts[0], bundle.receipts[1].slice(0, 540) + '00'.repeat(64)] },
+    { ...bundle, receipts: [bundle.receipts[0], bundle.receipts[1].slice(0, 412) + '00'.repeat(128)] },
+    { ...bundle, prc_agreement: '00'.repeat(216) }, { ...bundle, receipt_public_key: '00'.repeat(64) },
+  ]) assert.equal((await post(invalid)).status, 409);
+  assert.equal((await s.poll()).command.command_id, command.command_id);
+  assert.equal((await post(bundle)).status, 200);
+});
+
+test('resumed wallet approval pins the exact sponsored transaction and rechecks the registry after prepare', async t => {
+  const s = setup(t);
+  await s.poll();
+  const page = browserPage(t, s);
+  let prompts = 0;
+  page.controls.send = () => { prompts++; throw Error('cancelled'); };
+  await page.load();
+  await page.click('wallet-connect');
+  await page.click('browser-rent');
+  assert.equal(prompts, 1);
+  await page.load();
+  await page.click('wallet-connect');
+  page.controls.tamper = p => { p.transaction.header.nonce = Number(p.transaction.header.nonce) + 1; };
+  await page.click('retry-wallet');
+  assert.match(page.el('checkout-message').textContent, /Prepared transaction changed/);
+  page.controls.tamper = p => { p.attestation_state = 'pending'; };
+  await page.click('retry-wallet');
+  assert.match(page.el('checkout-message').textContent, /evidence changed/);
+  delete page.controls.tamper;
+  page.controls.afterFetch = path => {
+    if (path.endsWith('/prepare')) page.controls.registryData.on_chain.metadata_hash_hex = '00'.repeat(32);
+  };
+  await page.click('retry-wallet');
+  assert.match(page.el('checkout-message').textContent, /SHA-256 mismatch/);
+  assert.equal(prompts, 1);
+});
+
+test('expired signed journals reconcile unused without resubmitting payment', async t => {
+  const s = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  await s.poll();
+  const options = await buyer(t, s);
+  let id;
+  await assert.rejects(runSessionClient('rent', { ...options, onJournal: value => { id = value; },
+    fetchImpl: (url, init) => {
+      if (new URL(url).pathname.endsWith('/pay')) throw Error('offline');
+      return options.fetchImpl(url, init);
+    } }), /offline/);
+  t.mock.timers.tick(120001);
+  s.node.getBlockInfo = () => ({ blockSlotTime: new Date() });
+  s.node.getAccountInfo = () => ({ accountNonce: SequenceNumber.create(1) });
+  const result = await runSessionClient('rent', { ...options, session: id });
+  assert.equal(result.status, 'PAYMENT_UNUSED');
+  assert.equal(s.controls.verify + s.controls.settle, 0);
+});
+
+test('conflicting deliveries of the same attestation command leave an unpaid reservation terminal', async t => {
+  const s = setup(t);
+  await s.poll();
+  const q = await s.req(base + 'sessions', 'POST', { opening_challenge: '77'.repeat(32) }, holder);
+  const { session_id } = await q.json();
+  const { command } = await s.poll();
+  const evidence = createSyntheticV1Bundle({ hardware, challenge: command.opening_challenge }).platform_attestation_evidence_hex;
+  const submit = hex => s.req(internal + 'result', 'POST', { ...command, ta_state: 'idle', opening_attestation_hex: hex }, bearer);
+  await Promise.all([submit(evidence), submit('00'.repeat(442))]);
+  assert.equal((await (await submit(evidence)).json()).attestation_state, 'failed');
+  const path = base + 'sessions/' + session_id;
+  assert.equal((await s.json(path)).booking_state, 'EXPIRED');
+  assert.equal((await s.req(path + '/prepare', 'POST', { sender: payer }, holder)).status, 409);
+  assert.equal(s.controls.prepares, 0);
+});
+
+test('overlapping pay and prepare can claim the same verified hold only once', async t => {
+  const s = await browserHold(t);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  s.controls.onPreparing = () => { entered.resolve(); return release.promise; };
+  const preparing = s.prepare();
+  await entered.promise;
+  const payment = await s.postPay(s.quote, await s.sign(s.quote));
+  release.resolve();
+  assert.equal(payment.status, 200);
+  assert.equal((await preparing).status, 409);
+  assert.equal(s.controls.settle, 1);
+  const { command } = await s.poll();
+  assert.equal(command.type, 'open_and_move');
+  assert.equal(command.prepare_ticket, undefined);
+  assert.equal((await s.poll()).command.command_id, command.command_id);
+});
+
+test('a malformed buyer device anchor refuses before signer access', async t => {
+  const s = setup(t);
+  await s.poll();
+  const result = await runSessionClient('rent', { ...await buyer(t, s),
+    anchors: { expectedDeviceId: pin.device_id + 'zz' }, loadSigner() { assert.fail('wallet accessed'); } });
+  assert.equal(result.status, 'REFUSED_BEFORE_SIGNING');
+  assert.equal(s.controls.verify, 0);
+});
+
+test('the published A2A transport returns a read-only discovery message for the advertised endpoint', async t => {
+  const s = setup(t);
+  const card = await s.json('/.well-known/agent-card.json');
+  const path = new URL(card.url).pathname;
+  assert.equal(card.preferredTransport, 'JSONRPC');
+  assert.equal(card.protocolVersion, '0.3.0');
+  const message = { kind: 'message', role: 'user', messageId: 'request', parts: [{ kind: 'text', text: 'How do I rent?' }] };
+  const call = (method, params) => s.json(path, 'POST', { jsonrpc: '2.0', id: 3, method, params });
+  const reply = await call('message/send', { message, configuration: { acceptedOutputModes: ['application/json'] } });
+  assert.equal(reply.id, 3);
+  assert.equal(reply.result.kind, 'message');
+  assert.equal(reply.result.role, 'agent');
+  assert.equal(reply.result.parts[0].data.status, origin + base + 'status');
+  assert.equal((await call('message/send', {})).error.code, -32602);
+  assert.equal((await call('message/send', { message, configuration: { acceptedOutputModes: ['image/jpeg'] } })).error.code, -32005);
+  assert.equal((await call('tasks/get', { id: 'missing' })).error.code, -32001);
+  assert.equal((await call('missing', {})).error.code, -32601);
+  assert.equal((await s.json(base + 'status')).booking_state, 'AVAILABLE');
 });

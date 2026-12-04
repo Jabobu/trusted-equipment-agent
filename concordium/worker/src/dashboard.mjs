@@ -31,6 +31,8 @@ button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere
 <article><h2>Lab snapshot</h2><figure><div id="frame">Awaiting first snapshot</div><figcaption id="stamp"></figcaption></figure></article></div>
 <section id="browser-checkout" data-badge="${esc(badge)}" data-price="${esc(priceMicroCcd)}" data-pay-to="${esc(payTo)}" data-fee-payer="${esc(feePayer)}">
 <h2>Rent in browser (Concordium Wallet for Web)</h2><div class="card">
+<p>This Worker-served checkout verifies a fresh Jetson signature against the operator’s CIS-8004 hardware fingerprint before payment. For independent verification, run the buyer CLI with <code>--hardware-profile</code> and your own expected profile.</p>
+<p>The CLI checks pre-payment liveness and receipt-key continuity through the final receipt. The relay holds the ephemeral client key that co-signs ROS moves.</p>
 <button type="button" id="wallet-connect">Connect Concordium Wallet</button> <small id="wallet-account"></small>
 <p id="wallet-account-picker" hidden><label for="wallet-account-select">Pay from</label> <select id="wallet-account-select"></select></p>
 <div id="wallet-account-help" hidden>
@@ -55,66 +57,10 @@ button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere
 <pre class="prompt" id="rent-prompt">${esc(rentPrompt)}</pre></div>
 </section>
 <section><h2>Recent sessions</h2><ol id="recent"></ol></section></main>
-<script>
-const el=id=>document.getElementById(id), tag=(name,text)=>{const n=document.createElement(name);n.textContent=text;return n};
-let requestedStamp,displayedStamp,displayedKind,timer,running=false,pollDelay=12000;
-function wireCopy(btnId,srcId){
- const btn=el(btnId),src=el(srcId);
- if(!btn||!src)return;
- const label=btn.textContent;
- btn.onclick=async()=>{
-  try{await navigator.clipboard.writeText(src.textContent);btn.textContent='Copied ✓';setTimeout(()=>{btn.textContent=label},1800)}
-  catch{btn.textContent='Select & copy manually';setTimeout(()=>{btn.textContent=label},2000)}
- };
-}
-wireCopy('copy-inspect','inspect-prompt');
-wireCopy('copy-rent','rent-prompt');
-function snapshot(stamp,kind){
- if(!stamp||requestedStamp===stamp)return;
- requestedStamp=stamp;
- const img=new Image();
- img.alt='Robot cell snapshot';
- img.onload=()=>{
-  if(displayedStamp!=null&&stamp<=displayedStamp)return;
-  el('frame').replaceChildren(img);
-  displayedStamp=stamp;
-  displayedKind=kind;
-  el('stamp').textContent=(displayedKind==='preview'?'Live preview · ':'Checked frame · ')+new Date(displayedStamp).toLocaleString();
- };
- img.onerror=()=>{if(requestedStamp===stamp)requestedStamp=null};
- img.src='/v1/robots/cell-1/snapshot.jpg?t='+encodeURIComponent(stamp);
-}
-function details(s){
- const list=document.createElement('dl');
- for(const [key,value] of [['Job ID',s.job_id],['Scope',s.scope_mask===3?'Moves A + B':'Move A'],['Motion',s.motion_state],['Attestation',s.attestation_hash],['Opening receipt',s.receipt_hashes?.[0]],['Terminal receipt',s.terminal_receipt_hash]]){
-  if(value)list.append(tag('dt',key),tag('dd',value));
- }
- if(s.transaction){const link=tag('a','View finalized transfer ↗');link.href='https://ccdexplorer.io/testnet/transaction/'+encodeURIComponent(s.transaction);const dd=tag('dd','');dd.append(link);list.append(tag('dt','Payment'),dd)}
- return list;
-}
-function availability(ready){
- const panel=el('browser-checkout');panel.rigAvailable=ready;panel.dispatchEvent?.(new Event('availability'));
-}
-async function poll(){
- clearTimeout(timer);
- if(document.visibilityState !== 'visible'||running)return;
- running=true;
- try{
-  const res=await fetch('/v1/robots/cell-1/status',{cache:'no-store'});if(!res.ok)throw Error();
-  const data=await res.json(),s=data.active_session;
-  availability(data.booking_state==='AVAILABLE' && data.rig_online===true);
-  el('state').textContent=data.booking_state;el('health').textContent=data.rig_label;
-  el('active').replaceChildren(s?details(s):tag('p','No active session.'));
-  el('moves').replaceChildren(...(s?.moves||[]).map(m=>{const li=tag('li','Move '+m.move+' · '+m.state+(m.verdict?' · SceneChecker '+m.verdict:''));if(m.receipt_hash)li.append(tag('code','ReceiptV2 '+m.receipt_hash));return li}));
-  el('recent').replaceChildren(...(data.recent_sessions.length?data.recent_sessions.map(s=>{const li=tag('li','Completed');li.append(details(s));return li}):[tag('li','No completed sessions.')]));
-  pollDelay=s?.motion_state==='executing'?1000:(s||data.booking_state!=='AVAILABLE'?3000:12000);
-  snapshot(data.snapshot_at,data.snapshot_kind);
- }catch{availability(false);el('health').textContent='Status unavailable';el('state').textContent='Unknown';pollDelay=12000}
- finally{running=false;if(document.visibilityState==='visible')timer=setTimeout(poll,pollDelay)}
-}
-document.addEventListener('visibilitychange',poll);poll();
-</script><script type="module" src="/checkout.js"></script></html>`;
+<script src="/dashboard.js" defer></script><script type="module" src="/checkout.js"></script></html>`;
 };
 export function dashboard(priceMicroCcd, origin = 'https://trusted-equipment-agent.jabobu.workers.dev', badge = 'JyP9W8fzBUqMm3agL4cpQ', payTo, feePayer) {
-  return new Response(html((Number(priceMicroCcd) / 1e6).toLocaleString('en-US', { maximumFractionDigits: 6 }), origin, badge, priceMicroCcd, payTo, feePayer), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
+  return new Response(html((Number(priceMicroCcd) / 1e6).toLocaleString('en-US', { maximumFractionDigits: 6 }), origin, badge, priceMicroCcd, payTo, feePayer), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache',
+    'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self' https://agent-registry-mcp.concordium.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    'x-content-type-options': 'nosniff' } });
 }

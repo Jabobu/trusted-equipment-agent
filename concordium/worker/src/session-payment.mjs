@@ -1,7 +1,7 @@
 import { HttpError, hexToBytes, sha256Hex } from './worker-payment.mjs';
 
-import { checkPreparedTransfer } from './browser/session-terms.js';
-export { sessionPurchaseTerms, buildSponsorReceipt, expectedSponsorMemoHex } from './browser/session-terms.js';
+import { checkPreparedTransfer, encodedAccount } from './browser/session-terms.js';
+export { sessionPurchaseTermsV1, sessionPurchaseTerms, buildSponsorReceipt, expectedSponsorMemoHex } from './browser/session-terms.js';
 
 export async function validatePreparedTransaction(prepared, { payer, terms, resource }) {
   const [sender, recipient, sponsor] = await Promise.all([payer, terms.payTo, terms.extra.feePayer].map(accountHex));
@@ -14,17 +14,10 @@ export async function validatePreparedTransaction(prepared, { payer, terms, reso
 // The Worker only accepts a V1 sponsored TransferWithMemo. Keep this narrow
 // serializer in parity with the SDK signDigest in the buyer integration test.
 export async function accountHex(address) {
-  if (typeof address !== 'string' || address.length !== 50) throw new HttpError('Invalid account');
-  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-  let value = 0n;
-  for (const char of address) {
-    const digit = alphabet.indexOf(char);
-    if (digit < 0) throw new HttpError('Invalid base58 account');
-    value = value * 58n + BigInt(digit);
-  }
-  const encoded = value.toString(16).padStart(74, '0');
-  if (encoded.length !== 74 || !encoded.startsWith('01')) throw new HttpError('Invalid account version');
-  const data = encoded.slice(0,-8);
+  let encoded;
+  try { encoded = encodedAccount(address); }
+  catch (error) { throw new HttpError(error.message); }
+  const data = encoded.slice(0, -8);
   const checksum = await sha256Hex(hexToBytes(await sha256Hex(hexToBytes(data))));
   if (!checksum.startsWith(encoded.slice(-8))) throw new HttpError('Invalid account checksum');
   return data.slice(2);
@@ -41,7 +34,8 @@ function word(value, size) {
 export async function checkSessionDigest(tx, expected) {
   const h = tx.header;
   const [sender, sponsor, recipient] = await Promise.all([h.sender, h.sponsor.account, tx.payload.toAddress].map(accountHex));
-  if (sender.slice(0,58) === sponsor.slice(0,58)) throw new HttpError('Self-sponsored transaction', 402);
+  if ([recipient, sponsor].some(account => account.slice(0, 58) === sender.slice(0, 58)))
+    throw new HttpError('Sender cannot match sponsor or recipient', 402);
   const payload = '16' + recipient + tx.payload.memo + word(tx.payload.amount, 8);
   const size = payload.length / 2;
   const headerSize = 94; // V0 fixed fields, two-byte bitmap and sponsor account

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AccountAddress, AccountTransactionType, buildBasicAccountSigner, ContractAddress, ContractEvent,
   getAccountTransactionHash, SequenceNumber, TransactionHash } from '@concordium/web-sdk';
+import { endorsedCard } from '../src/hardware-profile.mjs';
 import { registryCommand } from '../src/register-agent.mjs';
 import { sha256 } from '../src/config.mjs';
 import assert from 'node:assert/strict';
@@ -93,7 +94,7 @@ test('owner builds, mints, upgrades, pins and verifies the exact hosted card', a
       calls.push(name);
       let output;
       if (name === 'build_agent_card' || name === 'build_agent_badge') {
-        if (name === 'build_agent_badge') assert.equal(args.card_json, results.card + ' ');
+        if (name === 'build_agent_badge') assert.equal(args.card_json, await endorsedCard(JSON.parse(results.card)));
         const card = results.card + (name === 'build_agent_card' ? ' ' : '');
         output = { agent_card_json: card, metadata_hash_hex: sha256(card).toString('hex'), token_address: badge };
       } else if (name === 'build_register' || name === 'build_set_agent_uri') {
@@ -116,6 +117,7 @@ test('owner builds, mints, upgrades, pins and verifies the exact hosted card', a
   assert.equal(registered.tokenAddress, badge);
   c.tokenId = registered.tokenId;
   await registryCommand('build-card', c);
+  Object.assign(results, registry(origin, { card: await readFile(cardFile, 'utf8') }));
   assert.equal((await registryCommand('pin-card', c)).status, 'VALID');
   assert.equal((await registryCommand('verify', c)).cardSha256, results.check_badge.card_sha256);
   changed = true;
@@ -177,4 +179,13 @@ test('preflight matches the raw signing key to the on-chain credential and filte
   const kinds = [kind, { ...kind, x402Version: 1 }, { ...kind, scheme: 'other' }, { ...kind, network: 'mainnet' }];
   assert.deepEqual(await trustedSponsors(origin, async () => Response.json({ kinds })), [owner]);
   await assert.rejects(trustedSponsors(origin, async () => new Response(null, { status: 404 })), /unavailable/);
+});
+
+test('registry records must point to the exact served card path', async () => {
+  for (const key of ['agent_by_token_address', 'check_badge']) {
+    const results = registry(origin);
+    const record = key === 'check_badge' ? results.check_badge.on_chain : results.agent_by_token_address;
+    record.agent_uri = origin + '/other-card.json';
+    assert.equal((await flow({ results })).trusted, false);
+  }
 });

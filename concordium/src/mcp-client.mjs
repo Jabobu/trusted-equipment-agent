@@ -86,8 +86,9 @@ export async function verifyProviderTrust({ badgeTokenAddress, expectedOrigin, q
       [badge.card_sha256, badge.on_chain.metadata_hash_hex, verification.on_chain_hash_hex,
         verification.fetched.sha256_hex].every(hash => hashHex(hash) === anchor), 'Agent Card SHA-256 mismatch');
     const uri = Object.hasOwn(badge.on_chain, 'agent_uri') ? badge.on_chain.agent_uri : agent.agent_uri;
-    check(httpUrl(uri).origin === origin && (!Object.hasOwn(agent, 'agent_uri') ||
-      httpUrl(agent.agent_uri).origin === origin), 'Registered origin mismatch');
+    const cardUrl = new URL('/.well-known/agent-card.json', origin).href;
+    check(httpUrl(uri).href === cardUrl && (!Object.hasOwn(agent, 'agent_uri') ||
+      httpUrl(agent.agent_uri).href === cardUrl), 'Registered card URL mismatch');
     // Read the exact bytes the probed server serves. The registry's body_preview can be truncated.
     const response = await fetchImpl(new URL('/.well-known/agent-card.json', origin), {
       redirect: 'error', signal: AbortSignal.timeout(10000),
@@ -108,7 +109,7 @@ export async function verifyProviderTrust({ badgeTokenAddress, expectedOrigin, q
     }
     if (extension?.agentWallet != null) check(account(extension.agentWallet) === wallet, 'Card wallet mismatch');
     check(address(quotedPayTo) === wallet, 'Quoted payTo differs from registered wallet');
-    return { ...result, trusted: true, authorizedWallet: wallet, registeredOrigin: origin, cardSha256: anchor };
+    return { ...result, trusted: true, card, ownerAccount: owner, authorizedWallet: wallet, registeredOrigin: origin, cardSha256: anchor };
   } catch (error) {
     return { ...result, reason: error instanceof SyntaxError ? 'Invalid registry or card JSON' : error.message };
   }
