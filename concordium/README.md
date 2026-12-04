@@ -110,6 +110,8 @@ From `concordium/`, build with `docker build -f facilitator/Dockerfile .`. The D
 
 The facilitator verifies each new opening against the bundled hardware profile and permits one sponsored authorization per opening challenge. The relay authenticates the session, scope, deadline, opening evidence and locally configured payment terms when it observes an idle cell. SQLite reserves one transfer per sender identity across CLI and browser paths. Rolling limits count issued authorizations, including unused tickets. Fee limits cover pending reservations and finalized charges, including announced exchange-rate increases effective within the transaction lifetime. The service retains ambiguous reservations during node outages and reconciles expired browser tickets against finalized sender nonce history. Use a gRPC node with historical state access.
 
+The sponsor paid 6.032202 test CCD in network fees for the 0.01 test CCD rental linked below. Size fee caps using the network’s current rates. The defaults allow up to 100 test CCD in fees and 60 authorizations per rolling hour, and 500 test CCD and 240 authorizations per rolling day. A fee cap below the cost of one transfer produces `rate_limited`.
+
 ### Live Testnet Deployment
 
 | Resource | Live Testnet Value |

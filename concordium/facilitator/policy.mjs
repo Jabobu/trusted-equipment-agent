@@ -35,7 +35,7 @@ export function policyConfig(env, profileHash, hardwareProfile) {
     priceMicroCcd: amount(env.PRICE_MICRO_CCD || '10000'),
     maxEnergy: limit(env, 'MAX_ENERGY', 1000), balanceFloor: limit(env, 'BALANCE_FLOOR_MICRO_CCD', 1000000),
     hourlyCount: limit(env, 'HOURLY_PAYMENT_CAP', 60), dailyCount: limit(env, 'DAILY_PAYMENT_CAP', 240),
-    hourlyFees: limit(env, 'HOURLY_FEE_CAP_MICRO_CCD', 5000000), dailyFees: limit(env, 'DAILY_FEE_CAP_MICRO_CCD', 20000000) };
+    hourlyFees: limit(env, 'HOURLY_FEE_CAP_MICRO_CCD', 100000000), dailyFees: limit(env, 'DAILY_FEE_CAP_MICRO_CCD', 500000000) };
 }
 
 export function validateQuote(body, config) {
