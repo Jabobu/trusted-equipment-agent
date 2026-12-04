@@ -97,6 +97,19 @@ Run the Worker from `concordium/worker` with the SQLite bindings and migrations 
 the `RELAY_TOKEN` Worker secret. The live dashboard is at `/` (`https://trusted-equipment-agent.jabobu.workers.dev/`),
 and live booking/rig status is at `/v1/robots/cell-1/status`.
 
+### Self-hosted rental sponsor
+
+The Node 24 rental facilitator uses an operator-hosted Concordium testnet account separate from the registry payout account. Buyers can pin its address with `TRUSTED_FEE_PAYER` or discover it at the Worker’s `GET /supported`. The operator controls this discovery endpoint. Independent pinning requires obtaining the address through a trusted channel. Report purchases and report sponsor discovery continue to use the configured report facilitator (Fizzl by default).
+
+From `concordium/`, build with `docker build -f facilitator/Dockerfile .`. The Dockerfile-specific ignore file admits only the public runtime inputs. For operation after review:
+
+1. Fund a dedicated single-signature testnet account and configure its public address as `RENTAL_FEE_PAYER` in the Worker and facilitator. Copy `facilitator/.env.example` to `.secrets/facilitator.env` (0600). Set the canonical Worker origin, price, payout, spending limits and a high-entropy `RENTAL_SPONSOR_TOKEN`. Set the same token as a Worker secret. Provision a separate random 32-byte hex `RENTAL_HOLD_KEY` in the facilitator and relay environments only.
+2. Mount its testnet browser-wallet export at `.secrets/sponsor.export` with mode 0400 and ownership mapped to the container’s node user (UID 1000). For direct key injection, omit the export mount and configure `SPONSOR_PRIVATE_KEY` instead of `SPONSOR_EXPORT`. The service checks the key against its on-chain credential at startup. Compose initializes the persistent `sponsor-data` volume from the image’s node-owned `/data`. If upgrading an existing bind-mounted database, keep that bind mount or migrate the entire directory with the service stopped before switching volumes.
+3. The existing `.secrets/cloudflared.env` supplies `TUNNEL_TOKEN`. Compose connects both containers on a private bridge with outbound access and no published ports. Start the reviewed stack with `docker compose -f facilitator/compose.yml up -d --build`. The `RENTAL_SPONSOR` Workers VPC service routes to `http://ccd-sponsor:8080`. Its `/healthz` endpoint requires the bearer token and reports the available balance and readiness.
+4. For cutover, pause new holds with Worker `RENTAL_INTAKE=paused`, drain existing sessions, then align the relay’s `FEE_PAYER` and any rental buyer pins with `RENTAL_FEE_PAYER`. Resume intake once health, sponsor discovery and pins agree. For rollback, drain again, remove the VPC binding and rental sponsor override, and restore the relay and buyer pins. The public fallback uses the legacy facilitator without the private bearer token.
+
+The facilitator verifies each new opening against the bundled hardware profile and permits one sponsored authorization per opening challenge. The relay authenticates the session, scope, deadline, opening evidence and locally configured payment terms when it observes an idle cell. SQLite reserves one transfer per sender identity across CLI and browser paths. Rolling limits count issued authorizations, including unused tickets. Fee limits cover pending reservations and finalized charges, including announced exchange-rate increases effective within the transaction lifetime. The service retains ambiguous reservations during node outages and reconciles expired browser tickets against finalized sender nonce history. Use a gRPC node with historical state access.
+
 ### Live Testnet Deployment
 
 | Resource | Live Testnet Value |

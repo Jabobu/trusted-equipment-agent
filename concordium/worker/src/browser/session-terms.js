@@ -66,7 +66,7 @@ export function encodedAccount(address) {
 // Concordium aliases share the first 29 address bytes after the version byte.
 export const accountIdentity = address => encodedAccount(address).slice(2, 60);
 
-export async function checkPreparedTransfer(prepared, { payer, terms, resource }) {
+export async function checkPreparedTransfer(prepared, { payer, terms, resource, holdExpiresAt = Infinity }) {
   const { transaction: tx, ticket } = prepared;
   const h = tx?.header, p = tx?.payload, signatures = tx?.signatures;
   if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(ticket))
@@ -80,8 +80,9 @@ export async function checkPreparedTransfer(prepared, { payer, terms, resource }
   if (!integer(h.numSignatures ?? 1) || Number(h.numSignatures ?? 1) !== 1)
     throw Error('Browser wallet sponsored checkout currently supports single-signature accounts only.');
   if (!integer(h.nonce) || Number(h.nonce) < 1 || !integer(h.expiry) || expiry * 1000 <= now ||
-      expiry > Math.floor(now / 1000) + terms.maxTimeoutSeconds + 15 ||
-      !integer(h.executionEnergyAmount))
+      expiry > Math.min(Math.floor(now / 1000) + terms.maxTimeoutSeconds, Math.floor(holdExpiresAt / 1000)) + 15 ||
+      holdExpiresAt <= now ||
+      !integer(h.executionEnergyAmount) || Number(h.executionEnergyAmount) !== 300)
     throw Error('Invalid prepared transaction nonce, expiry or energy');
   const receipt = buildSponsorReceipt(terms, resource, ticket);
   const memo = await receiptMemoText(receipt);

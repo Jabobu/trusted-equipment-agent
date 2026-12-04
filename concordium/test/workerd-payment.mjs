@@ -11,6 +11,13 @@ const transaction = 'ab'.repeat(32);
 export default {
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.hostname === 'ccd-sponsor') {
+      const body = await request.clone().json();
+      if (url.origin !== 'http://ccd-sponsor:8080' || request.headers.get('authorization') !== 'Bearer private-test' ||
+          body.hold_mac !== fixture.hold_mac || body.opening_attestation_hex !== quote.opening_attestation_hex ||
+          JSON.stringify(body.fields) !== JSON.stringify(fields)) throw Error('Invalid VPC request');
+    } else if (request.headers.has('authorization')) throw Error('Private token escaped binding');
+    if (url.hostname === 'wrong-upstream.test') throw Error('VPC bypassed');
     if (url.hostname === 'redirect.test') return Response.redirect('https://unexpected.test/', 307);
     if (url.pathname === '/prepare') {
       const { paymentRequirements, resource, sender } = await request.json();
@@ -33,11 +40,35 @@ export default {
   async test(_, env) {
     const stub = env.ROBOT_BOOKING.getByName(quote.robot_id);
     await stub.transition('poll', { controller_ready: true, ta_state: 'idle' });
-    await stub.transition('reserve', { ...quote, fields });
+    const settings = { ...env, RENTAL_FEE_PAYER: fields.fee_payer, FEE_PAYER: tx.header.sender, PAY_TO: fields.pay_to, PURCHASE_LEDGER: { getByName: () => ({}) },
+      FACILITATOR_URL: 'https://wrong-upstream.test', RENTAL_SPONSOR_TOKEN: 'private-test', RELAY_TOKEN: 'test' };
+    const get = path => worker.fetch(new Request(new URL(path, quote.resource.url)), settings);
+    const supported = await (await get('/supported')).json();
+    const expected = { kinds: [{ x402Version: 2, scheme: 'exact', network: fields.network, extra: { feePayer: fields.fee_payer } }] };
+    if (JSON.stringify(supported) !== JSON.stringify(expected)) throw Error('Wrong rental sponsor discovery');
+    const report = await get('/v1/reports/' + fields.job_id);
+    if (report.status !== 402 || (await report.json()).accepts[0].extra.feePayer !== settings.FEE_PAYER)
+      throw Error('Incorrect legacy report fee payer');
+    const reserve = (secret, settings) => worker.fetch(new Request(new URL('/v1/robots/cell-1/sessions', quote.resource.url), {
+      method: 'POST', headers: { 'X-Session-Secret': secret }, body: JSON.stringify({
+        scope_mask: fields.scope_mask, opening_challenge: fields.opening_challenge }) }), settings);
+    const fresh = env.ROBOT_BOOKING.getByName('quote-discovery');
+    await fresh.transition('poll', { controller_ready: true, ta_state: 'idle' });
+    if ((await reserve(secret, { ...settings, ROBOT_BOOKING: { getByName: () => fresh } })).status !== 202 ||
+        (await fresh.transition('detail', quote)).accepts[0].extra.feePayer !== fields.fee_payer)
+      throw Error('Incorrect rental quote fee payer');
+    const paused = { ...settings, RENTAL_INTAKE: 'paused' };
+    if ((await reserve(secret, { ...settings, RENTAL_SPONSOR_TOKEN: ' ' })).status !== 503)
+      throw Error('Unavailable rental sponsor admitted a new hold');
+    const blocked = await reserve(secret, paused);
+    if (blocked.status !== 503 || (await blocked.json()).error !== 'Rental intake is paused for maintenance') throw Error('Drain failed');
+    // The attestation fixture is bound to this specific job id.
+    await stub.transition('reserve', { ...quote, fields, require_hold_proof: true });
+    if ((await reserve(secret, paused)).status !== 202) throw Error('Drain blocked existing hold');
     const { command } = await stub.transition('poll', { controller_ready: true, ta_state: 'idle' });
     const attested = await handleRobotRoutes(new Request(new URL('/internal/robots/cell-1/result', quote.resource.url), {
       method: 'POST', headers: { Authorization: 'Bearer test' }, body: JSON.stringify({ ...command,
-        ta_state: 'idle', opening_attestation_hex: quote.opening_attestation_hex }) }), { ...env, RELAY_TOKEN: 'test' });
+        ta_state: 'idle', opening_attestation_hex: quote.opening_attestation_hex, hold_mac: fixture.hold_mac }) }), { ...env, RELAY_TOKEN: 'test' });
     if ((await attested.json()).attestation_state !== 'verified') throw Error('Worker attestation failed');
     if (browser) {
       for (const path of ['/checkout.js', '/session-terms.js', '/attestation.js']) {
@@ -46,7 +77,7 @@ export default {
             !(await module.text()).includes('export ')) throw Error('Missing Worker module ' + path);
       }
       const path = quote.resource.url.slice(0, -3);
-      const settings = { ...env, PAY_TO: fields.pay_to, RELAY_TOKEN: 'test' };
+      settings.RENTAL_INTAKE = 'paused';
       const post = async (url, body) => {
         const response = await handleRobotRoutes(new Request(url, { method: 'POST', body: JSON.stringify(body),
           headers: { 'X-Session-Secret': secret, Authorization: 'Bearer test' } }), settings);
@@ -73,14 +104,22 @@ export default {
     }
     const pay = extra => handleRobotRoutes(new Request(quote.resource.url, { method: 'POST', headers: {
       'X-Session-Secret': secret, 'payment-signature': encodeBase64Json(signed.payment),
-      'x-purchase-commitment': encodeBase64Json(signed.commitment) } }), { ...env, PAY_TO: fields.pay_to, ...extra });
+      'x-purchase-commitment': encodeBase64Json(signed.commitment) } }), { ...settings, ...extra });
     try {
-      await pay({ FACILITATOR_URL: 'https://redirect.test' });
+      await pay({ RENTAL_SPONSOR: undefined, FACILITATOR_URL: 'https://redirect.test' });
       throw new Error('accepted redirect');
     } catch (error) {
       if (error.status !== 502 || !error.message.includes('redirect')) throw error;
     }
-    const result = await pay({});
+    for (const token of ['', ' ', ' private-test', 'bad\nvalue']) {
+      try {
+        await pay({ RENTAL_SPONSOR_TOKEN: token });
+        throw Error('Invalid token accepted');
+      } catch (error) {
+        if (error.status !== 502 || error.message !== 'Rental sponsor authentication unavailable') throw error;
+      }
+    }
+    const result = await pay({ RENTAL_INTAKE: 'paused' });
     if (result.status !== 200 || (await result.json()).booking_state !== 'IN_USE')
       throw new Error('Session payment did not finalize');
   },

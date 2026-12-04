@@ -1,4 +1,5 @@
 const NETWORK = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+export const validSponsorToken = token => typeof token === 'string' && /^[A-Za-z0-9._~+/-]+=*$/.test(token);
 const MAX_JSON_BYTES = 1024 * 1024;
 const DEFINITE_REFUSALS = new Set([
   'invalid_payload', 'invalid_payment_requirements', 'unsupported_scheme', 'invalid_network',

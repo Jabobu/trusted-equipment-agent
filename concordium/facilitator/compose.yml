@@ -1,0 +1,36 @@
+services:
+  ccd-sponsor:
+    build:
+      context: ..
+      dockerfile: facilitator/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    networks: [sponsor-net]
+    env_file: [../.secrets/facilitator.env]
+    volumes:
+      - type: bind
+        source: ../.secrets/sponsor.export
+        target: /run/secrets/sponsor.export
+        read_only: true
+        bind: {create_host_path: false}
+      - sponsor-data:/data
+  cloudflared:
+    image: cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    user: "65532:65532"
+    command: ["tunnel", "--no-autoupdate", "--protocol", "quic", "run"]
+    env_file: [../.secrets/cloudflared.env]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [sponsor-net]
+
+networks:
+  sponsor-net:
+    driver: bridge
+
+volumes:
+  sponsor-data:

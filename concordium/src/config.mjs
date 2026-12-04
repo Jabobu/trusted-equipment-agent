@@ -51,6 +51,7 @@ export function config(env = process.env) {
   testnet(env.NETWORK_ID);
   return {
     network: NETWORK, mcpUrl: env.MCP_URL || MCP_URL, facilitatorUrl: env.FACILITATOR_URL || FACILITATOR,
+    rentalFacilitatorUrl: env.FACILITATOR_URL || undefined, rentalFeePayer: env.RENTAL_FEE_PAYER,
     serverUrl: env.SERVER_URL, payTo: env.PAY_TO, badgeTokenAddress: env.BADGE_TOKEN_ADDRESS,
     trustedFeePayer: env.TRUSTED_FEE_PAYER, feePayer: env.FEE_PAYER || SPONSOR, price: env.PRICE_MICRO_CCD || '10000',
     dataDir: env.DATA_DIR || 'data', cardFile: env.CARD_FILE || 'data/agent-card.json',

@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 const src = new URL('./src/', import.meta.url);
 const modules = [['DASHBOARD_JS', 'dashboard.js'], ['ATTESTATION_JS', 'attestation.js'], ['CHECKOUT_JS', 'checkout.js'], ['SESSION_TERMS_JS', 'session-terms.js']];
@@ -8,3 +9,13 @@ for (const [name, file] of modules) {
   lines.push('export const ' + name + ' = ' + JSON.stringify(source) + ';');
 }
 writeFileSync(new URL('browser-assets.mjs', src), lines.join('\n') + '\n');
+
+const workerModules = ['a2a-discovery.mjs', 'agent-guide.mjs', 'assets.mjs', 'browser-assets.mjs',
+  'browser/attestation.js', 'browser/session-terms.js', 'dashboard.mjs', 'index.mjs', 'robot-booking.mjs',
+  'session-payment.mjs', 'worker-payment.mjs'];
+const manifest = { source_root: 'src', main_module: 'index.mjs', modules: workerModules.map(name => {
+  const bytes = readFileSync(new URL(name, src));
+  return { name, type: 'application/javascript+module', bytes: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex') };
+}) };
+writeFileSync(new URL('./upload-manifest.json', import.meta.url), JSON.stringify(manifest, null, 2) + '\n');

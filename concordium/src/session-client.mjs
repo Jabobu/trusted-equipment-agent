@@ -158,7 +158,8 @@ export async function runSessionClient(command, options = {}) {
         hashHex(q.job_id) === q.job_id && q.resource.url === base + '/sessions/' + session_id + '/pay' &&
         Number.isSafeInteger(q.hold_expires_at) && q.hold_expires_at > Date.now(), 'Session quote mismatch');
       check(BigInt(amount(terms.amount)) <= BigInt(c.maxMicroCcd === '0' ? '0' : amount(c.maxMicroCcd)), 'Spend cap exceeded');
-      const sponsors = c.trustedFeePayer ? [address(c.trustedFeePayer)] : await trustedSponsors(c.facilitatorUrl, fetchImpl);
+      const sponsors = c.trustedFeePayer ? [address(c.trustedFeePayer)] :
+        await trustedSponsors(options.facilitatorUrl ?? c.rentalFacilitatorUrl ?? origin, fetchImpl);
       check(sponsors.includes(address(terms.extra.feePayer)), 'Untrusted fee payer');
     } catch (error) { return { status: 'REFUSED_BEFORE_SIGNING', reason: error.message }; }
     record = { ...fields, terms, secret, hardware_profile: hardware.profile, card_sha256: trust.cardSha256,

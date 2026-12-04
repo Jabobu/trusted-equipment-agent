@@ -14,3 +14,8 @@
 *.export
 relay.token
 relay.env
+/data/facilitator/
+.secrets/*
+!/facilitator/.env.example
+facilitator.env
+cloudflared.env

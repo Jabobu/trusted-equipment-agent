@@ -5,11 +5,34 @@ import { sessionPurchaseTerms, sessionPurchaseTermsV1, accountHex, checkSessionD
 import { accountIdentity, quoteUrl, receiptMemoText } from './browser/session-terms.js';
 import { NETWORK, DEFINITE_REFUSALS, HttpError, hexToBytes, bytesToHex, sha256Hex, timingSafeEqualHex,
   verifySession, recoveryIdFromSession, encodeBase64Json, decodeBase64Json, isHashHex,
-  jsonResponse, readBoundedJson, verifySignedFields, expectedMemoHex,
+  jsonResponse, readBoundedJson, verifySignedFields, expectedMemoHex, validSponsorToken,
   reconcileProxyPayment, verifyFinalizedViaWalletProxy, explorerUrl } from './worker-payment.mjs';
+
+export const rentalFeePayer = env => env.RENTAL_FEE_PAYER || env.FEE_PAYER || '4nkWEqH5534jL4LkSQAuL6zZdZugaU171DXqVvWB7uHbecuYS6';
+
+export function rentalSponsor(env, fetchImpl) {
+  return async (path, body, session) => {
+    const binding = env.RENTAL_SPONSOR;
+    const headers = { 'content-type': 'application/json' };
+    if (binding) {
+      if (!validSponsorToken(env.RENTAL_SPONSOR_TOKEN)) throw new HttpError('Rental sponsor authentication unavailable', 502);
+      headers.authorization = 'Bearer ' + env.RENTAL_SPONSOR_TOKEN;
+    }
+    const base = binding ? 'http://ccd-sponsor:8080' : env.FACILITATOR_URL || 'https://ccd-facilitator.fizzl.eu';
+    const init = { method: 'POST', redirect: 'manual', headers, body: JSON.stringify(binding ?
+      { ...body, fields: session.fields, opening_attestation_hex: session.opening_attestation_hex,
+        hold_mac: session.hold_mac } : body),
+      signal: AbortSignal.timeout(path === '/prepare' ? 30000 : 75000) };
+    if (!binding) return fetchImpl(new URL(path, base), init);
+    try { return await binding.fetch(new URL(path, base).href, init); }
+    catch { throw new HttpError('Rental sponsor unavailable', 502); }
+  };
+}
 
 const IDLE_TTL = 10 * 60_000;
 const MAX_SNAPSHOT = 256 * 1024;
+const privateRefusals = new Set(['invalid_energy', 'invalid_nonce', 'invalid_sender', 'invalid_opening', 'invalid_hold_proof',
+  'sender_in_flight', 'sender_snapshot_stale', 'opening_already_used', 'sender_nonce_pending', 'sponsor_balance_floor']);
 const fail = (error, status = 409) => ({ error, status });
 const select = (value, keys) => Object.fromEntries(keys.filter(k => Object.hasOwn(value, k)).map(k => [k, value[k]]));
 function publicSession(s) {
@@ -104,18 +127,19 @@ export class RobotBookingDO extends DurableObject {
     const result = { session_id: data.session_id, command_id: data.command_id };
     // Journal the first reply before crypto yields. After eviction an identical reply can resume verification.
     const reply = JSON.stringify([data.ta_state, data.attestation_error !== undefined,
-      data.opening_attestation_hex, data.opening_attestation_hash]);
+      data.opening_attestation_hex, data.opening_attestation_hash, ...(data.hold_mac === undefined ? [] : [data.hold_mac])]);
     const hold = this.transition('attest_check', { ...result, reply });
     if (!hold.opening_challenge) return hold;
     try {
       if (data.attestation_error !== undefined) throw Error('Relay reported an attestation failure');
       if (data.ta_state !== 'idle') throw Error('TA must be idle');
+      if (hold.require_hold_proof && !isHashHex(data.hold_mac)) throw Error('Missing relay hold commitment');
       const att = await verifyPlatformAttestationV1(data.opening_attestation_hex, {
         expectedChallengeHex: hold.opening_challenge, hardwareProfile: HARDWARE_PROFILE });
       if (data.opening_attestation_hash !== undefined && data.opening_attestation_hash !== att.opening_attestation_hash)
         throw Error('Attestation hash mismatch');
       Object.assign(result, { evidence: data.opening_attestation_hex, hash: att.opening_attestation_hash,
-        receiptKey: att.receipt_public_key });
+        receiptKey: att.receipt_public_key, hold_mac: data.hold_mac });
     } catch (error) { result.error = error.message || 'Invalid opening attestation'; }
     // Crypto yields. Recheck command ownership and expiry in the same write transaction.
     return this.transition('attested', result);
@@ -173,6 +197,8 @@ export class RobotBookingDO extends DurableObject {
             !['pending', 'verified'].includes(s.attestation_state)) return fail('Session already claimed');
         return publicSession(s);
       }
+      if (input.intakePaused) return fail('Rental intake is paused for maintenance', 503);
+      if (input.sponsorUnavailable) return fail('Rental sponsor authentication unavailable', 503);
       if (current) return fail('Session already reserved');
       if (!online || rig.ta !== 'idle') return fail('Rig unavailable', 503);
       const [{ count }] = this.sql.exec(
@@ -183,6 +209,8 @@ export class RobotBookingDO extends DurableObject {
         input.opening_challenge).toArray().length) return fail('Opening challenge already used');
       const command = { type: 'attest', command_id: crypto.randomUUID(), session_id: id, job_id: input.job_id,
         opening_challenge: input.opening_challenge, hardware_profile_sha256: HARDWARE_PROFILE_SHA256 };
+      if (input.require_hold_proof) Object.assign(command, { require_hold_proof: true,
+        scope_mask: input.scope_mask, hold_expires_at: input.hold_expires_at });
       const held = { ...input, booking_state: 'RESERVED', payment_state: 'unpaid', motion_state: 'idle', moves: [],
         hardware_profile_sha256: HARDWARE_PROFILE_SHA256, attestation_state: 'pending', attestation_attempts: 1, attestation_command_id: command.command_id, command };
       this.save(held);
@@ -205,12 +233,12 @@ export class RobotBookingDO extends DurableObject {
           s.attestation_reply = input.reply;
           this.save(s);
         }
-        return { opening_challenge: s.opening_challenge };
+        return { opening_challenge: s.opening_challenge, require_hold_proof: s.require_hold_proof };
       }
       if (input.error) failAttestation(s, input.error);
       else {
         Object.assign(s, { attestation_state: 'verified', opening_attestation_hex: input.evidence,
-          opening_attestation_hash: input.hash, attested_receipt_public_key: input.receiptKey, command: null });
+          opening_attestation_hash: input.hash, attested_receipt_public_key: input.receiptKey, hold_mac: input.hold_mac, command: null });
         s.fields = sessionPurchaseTerms(new URL(s.resource.url).origin, s.robot_id, id, s.job_id, s.scope_mask,
           s.hold_expires_at, s.accepts[0], s);
       }
@@ -296,7 +324,8 @@ export class RobotBookingDO extends DurableObject {
     } else if (action === 'submit_check') {
       return s;
     } else if (action === 'payment') {
-      return { ...publicSession(s), candidate: s.candidate_tx_hash ?? s.candidate, fingerprint: s.fingerprint, tx_nonce: s.tx_nonce };
+      return { ...publicSession(s), hold_mac: s.hold_mac, candidate: s.candidate_tx_hash ?? s.candidate,
+        fingerprint: s.fingerprint, tx_nonce: s.tx_nonce };
     } else if (action === 'move') {
       const prior = this.sql.exec('SELECT move FROM move_keys WHERE session_id=? AND key=?', id, input.key).toArray()[0];
       const existing = s.moves.find(m => m.move === (prior?.move ?? input.move));
@@ -392,22 +421,29 @@ async function pay(request, env, stub, session_id, fetchImpl) {
     expected_memo: await expectedMemoHex(s.fields) };
   const pending = () => jsonResponse(202, { payment_state: 'settling', session_id });
   const facilitator = async path => {
-    const res = await fetchImpl(new URL(path, env.FACILITATOR_URL || 'https://ccd-facilitator.fizzl.eu'), {
-      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(75000), headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ x402Version: 2, paymentPayload: payment, paymentRequirements: terms }) });
+    const res = await rentalSponsor(env, fetchImpl)(path, { x402Version: 2, paymentPayload: payment, paymentRequirements: terms }, s);
     if (res.status >= 300 && res.status < 400) throw new HttpError('Unexpected facilitator redirect', 502);
-    return { ok: res.ok, status: res.status, body: await readBoundedJson(res) };
+    const result = await readBoundedJson(res, 32768).catch(() => null);
+    if (!result || typeof result !== 'object') throw new HttpError('Invalid facilitator response', 502);
+    return { ok: res.ok, status: res.status, body: result };
   };
   const verify = await facilitator('/verify');
-  if (!verify.ok || verify.body.isValid !== true || verify.body.payer !== payer) throw new HttpError('Payment verification failed', 402);
+  if (!verify.ok || verify.body.isValid !== true || verify.body.payer !== payer) {
+    const reason = verify.body.invalidReason;
+    const detail = DEFINITE_REFUSALS.has(reason) ? ' (' + reason + ')' : '';
+    const status = verify.status >= 500 || verify.status === 401 || verify.status === 403 ? 502 :
+      verify.status === 429 ? 429 : 402;
+    throw new HttpError('Payment verification failed' + detail, status);
+  }
   if (!(await run('claim', { ...authorization, verified_snapshot: paymentSnapshot(s) })).claimed) return pending();
   const settle = await facilitator('/settle').catch(() => null);
   if (!settle) return pending();
   const transaction = settle.body.transaction;
   if (!settle.ok || settle.body.success !== true || settle.body.network !== NETWORK ||
       settle.body.payer !== payer || !isHashHex(transaction)) {
-    if (!transaction && ((settle.body.success === false && DEFINITE_REFUSALS.has(settle.body.errorReason)) ||
-        (settle.status === 429 && settle.body.errorReason === 'rate_limited'))) {
+    const reason = settle.body.errorReason;
+    const refused = DEFINITE_REFUSALS.has(reason) || (env.RENTAL_SPONSOR && privateRefusals.has(reason));
+    if (!transaction && ((settle.body.success === false && refused) || (settle.status === 429 && reason === 'rate_limited'))) {
       await run('refused', { fingerprint });
       throw new HttpError('Settlement refused', 402);
     }
@@ -451,20 +487,19 @@ async function prepare(request, env, run, session_id, fetchImpl) {
       throw new HttpError('Buyer account cannot be the provider or sponsor wallet.', 400);
     if ([terms.payTo, terms.extra.feePayer].some(a => accountIdentity(a) === accountIdentity(sender)))
       throw new HttpError('Sender cannot match sponsor or recipient', 402);
-    const res = await fetchImpl(new URL('/prepare', env.FACILITATOR_URL || 'https://ccd-facilitator.fizzl.eu'), {
-      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(30000), headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ paymentRequirements: terms, sender, resource }) });
+    const res = await rentalSponsor(env, fetchImpl)('/prepare', { paymentRequirements: terms, sender, resource }, s);
     if (res.status === 429) throw new HttpError('Sponsor preparation rate limit reached. Please try again later.', 429);
     if (res.status !== 200) {
       const errBody = await readBoundedJson(res, 8192).catch(() => null);
       const code = errBody?.error;
       if (code === 'insufficient_funds') throw new HttpError('Insufficient test CCD balance in selected wallet.', 400);
       if (code === 'invalid_sender') throw new HttpError('Selected account was not found on Concordium testnet.', 400);
-      if (res.status === 400) throw new HttpError('Facilitator rejected payment preparation (' + (typeof code === 'string' && /^[a-z0-9_]{1,48}$/.test(code) ? code : 'invalid_request') + ').', 400);
+      if (res.status === 400) throw new HttpError('Facilitator rejected payment preparation.', 400);
       throw new HttpError('Facilitator preparation failed', 502);
     }
     const prepared = await readBoundedJson(res, 32768).catch(() => { throw new HttpError('Invalid facilitator response', 502); });
-    const { receipt, expected_memo } = await validatePreparedTransaction(prepared, { payer: sender, terms, resource });
+    const { receipt, expected_memo } = await validatePreparedTransaction(prepared, { payer: sender, terms, resource,
+      holdExpiresAt: env.RENTAL_SPONSOR ? s.hold_expires_at : undefined });
     const { ticket, transaction: tx } = prepared;
     const claim = { preparing_token: s.preparing_token, payment_mode: 'sponsor_first', payer: sender, fingerprint: await sha256Hex('sponsor_first:' + ticket),
       tx_nonce: String(tx.header.nonce), tx_expiry: Number(tx.header.expiry), expected_memo,
@@ -602,7 +637,7 @@ export async function handleRobotRoutes(request, env, { fetchImpl = fetch } = {}
       const tampered = url.searchParams.get('tamper_payto');
       if (tampered !== null) await accountHex(tampered);
       const terms = { scheme: 'exact', network: NETWORK, asset: 'CCD', amount: String(env.PRICE_MICRO_CCD || 10000),
-        payTo: tampered ?? env.PAY_TO, maxTimeoutSeconds: 120, extra: { feePayer: env.FEE_PAYER } };
+        payTo: tampered ?? env.PAY_TO, maxTimeoutSeconds: 120, extra: { feePayer: rentalFeePayer(env) } };
       const job_id = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
       const hold_expires_at = Date.now() + 120000;
       const resource = { url: url.origin + url.pathname + '/' + session_id + '/pay', description: 'Exclusive robot session', mimeType: 'application/json' };
@@ -611,7 +646,10 @@ export async function handleRobotRoutes(request, env, { fetchImpl = fetch } = {}
         return jsonResponse(402, probe, { 'PAYMENT-REQUIRED': encodeBase64Json(probe) });
       }
       const held = await run('reserve', { x402Version: 2, robot_id, session_id, job_id, scope_mask,
-        hold_expires_at, resource, accepts: [terms], opening_challenge });
+        hold_expires_at, resource, accepts: [terms], opening_challenge,
+        ...(env.RENTAL_SPONSOR ? { require_hold_proof: true } : {}),
+        ...(env.RENTAL_INTAKE === 'paused' ? { intakePaused: true } : {}),
+        ...(env.RENTAL_SPONSOR && !validSponsorToken(env.RENTAL_SPONSOR_TOKEN) ? { sponsorUnavailable: true } : {}) });
       const quote = { session_id, job_id: held.job_id, scope_mask, hold_expires_at: held.hold_expires_at,
         booking_state: held.booking_state, ...opening(held) };
       if (held.attestation_state === 'pending') return jsonResponse(202, quote);

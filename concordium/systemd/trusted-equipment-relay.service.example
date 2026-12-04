@@ -2,6 +2,9 @@
 # Copy to ~/.config/systemd/user/trusted-equipment-relay.service, adjust paths,
 # create concordium/.secrets/relay.env (mode 0600) with SERVER_URL, PAY_TO,
 # FEE_PAYER, PRICE_MICRO_CCD, and RELAY_TOKEN, then run:
+#   At sponsor cutover set the relay FEE_PAYER to the Worker RENTAL_FEE_PAYER.
+#   Set RENTAL_HOLD_KEY to the facilitator's private hold commitment key.
+#   RELAY_TOKEN authenticates the relay to the Worker.
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now trusted-equipment-relay.service
 #

@@ -6,7 +6,7 @@ import { NETWORK, DEFINITE_REFUSALS, sha256Hex, encodeBase64Json, decodeBase64Js
   isConcordiumAddress, safeReason, explorerUrl, canonicalJson, readBoundedJson, jsonResponse,
   HttpError, buildPurchaseTerms, expectedMemoHex, verifySession, verifySignedPurchaseRequest, verifyFinalizedViaWalletProxy } from './worker-payment.mjs';
 export { buildPurchaseTerms, expectedMemoHex } from './worker-payment.mjs';
-import { handleRobotRoutes } from './robot-booking.mjs';
+import { handleRobotRoutes, rentalFeePayer } from './robot-booking.mjs';
 export { RobotBookingDO } from './robot-booking.mjs';
 import { discoveryMessage } from './a2a-discovery.mjs';
 import { dashboard } from './dashboard.mjs';
@@ -231,13 +231,15 @@ export async function handleRequest(request, env, { fetchImpl = fetch } = {}) {
       return new Response(script, { headers: { 'content-type': 'text/javascript; charset=utf-8',
         'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' } });
     }
-    if (url.pathname === '/' && request.method === 'GET') return dashboard(priceMicroCcd, origin, badgeTokenAddress, payTo, feePayer);
+    if (url.pathname === '/' && request.method === 'GET') return dashboard(priceMicroCcd, origin, badgeTokenAddress, payTo, rentalFeePayer(env));
     if (url.pathname === '/agent-guide.md' && request.method === 'GET') {
-      return agentGuide(origin, priceMicroCcd, payTo, feePayer, badgeTokenAddress);
+      return agentGuide(origin, priceMicroCcd, payTo, rentalFeePayer(env), badgeTokenAddress, !!env.RENTAL_SPONSOR);
     }
     if (/^\/(?:v1|internal)\/robots\//.test(url.pathname)) return await handleRobotRoutes(request, env, { fetchImpl });
     if (request.method !== 'GET') return jsonResponse(405, { error: 'GET required' });
 
+    if (url.pathname === '/supported') return jsonResponse(200, { kinds: [{ x402Version: 2, scheme: 'exact',
+      network: NETWORK, extra: { feePayer: rentalFeePayer(env) } }] });
     const reports = buildReportsMap();
     if (url.pathname === '/health') {
       return jsonResponse(200, {

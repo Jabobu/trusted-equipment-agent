@@ -17,11 +17,11 @@ export function purchaseMemo(fields) {
 }
 export const authorizationHash = tx => Buffer.from(AccountTransactionV1.signDigest(Transaction.preFinalized(tx))).toString('hex');
 
-export async function signPurchase(wallet, nonce, fields, terms, resource) {
+export async function signPurchase(wallet, nonce, fields, terms, resource, holdExpiry = Infinity) {
   const tx = Transaction.transfer({ toAddress: AccountAddress.fromBase58(fields.pay_to),
     amount: CcdAmount.fromMicroCcd(BigInt(fields.amount)) }, purchaseMemo(fields))
     .addMetadata({ sender: wallet.accountAddress, nonce,
-      expiry: TransactionExpiry.fromEpochSeconds(Math.floor(Date.now() / 1000) + terms.maxTimeoutSeconds - 5) })
+      expiry: TransactionExpiry.fromEpochSeconds(Math.min(holdExpiry, Math.floor(Date.now() / 1000) + terms.maxTimeoutSeconds - 5)) })
     .addSponsor(AccountAddress.fromBase58(fields.fee_payer)).build();
   const signed = await Transaction.sign(tx, wallet.signer);
   const signedTransaction = JSON.parse(JSON.stringify(Transaction.toJSON(signed), (_, value) =>
@@ -57,7 +57,7 @@ function requireSessionFields(fields) {
 export function signSessionPurchase(wallet, nonce, fields, terms, resource) {
   check(fields.v === 2, 'New session payments require v2 opening evidence');
   requireSessionFields(fields);
-  return signPurchase(wallet, nonce, fields, terms, resource);
+  return signPurchase(wallet, nonce, fields, terms, resource, Math.floor(fields.hold_expires_at / 1000));
 }
 
 export function checkSessionAuthorization(payment, commitment, fields) {

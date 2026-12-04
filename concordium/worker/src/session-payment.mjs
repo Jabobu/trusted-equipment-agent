@@ -3,11 +3,11 @@ import { HttpError, hexToBytes, sha256Hex } from './worker-payment.mjs';
 import { checkPreparedTransfer, encodedAccount } from './browser/session-terms.js';
 export { sessionPurchaseTermsV1, sessionPurchaseTerms, buildSponsorReceipt, expectedSponsorMemoHex } from './browser/session-terms.js';
 
-export async function validatePreparedTransaction(prepared, { payer, terms, resource }) {
+export async function validatePreparedTransaction(prepared, { payer, terms, resource, holdExpiresAt }) {
   const [sender, recipient, sponsor] = await Promise.all([payer, terms.payTo, terms.extra.feePayer].map(accountHex));
   if ([recipient, sponsor].some(address => address.slice(0, 58) === sender.slice(0, 58)))
     throw new HttpError('Sender cannot match sponsor or recipient', 402);
-  try { return await checkPreparedTransfer(prepared, { payer, terms, resource }); }
+  try { return await checkPreparedTransfer(prepared, { payer, terms, resource, holdExpiresAt }); }
   catch (error) { throw new HttpError(error.message, 502); }
 }
 

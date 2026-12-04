@@ -1,0 +1,72 @@
+{
+  "source_root": "src",
+  "main_module": "index.mjs",
+  "modules": [
+    {
+      "name": "a2a-discovery.mjs",
+      "type": "application/javascript+module",
+      "bytes": 2654,
+      "sha256": "d3523d387361be3af9898b35863b5e3b275cfe5c89c9a30d2616aff3a54d9320"
+    },
+    {
+      "name": "agent-guide.mjs",
+      "type": "application/javascript+module",
+      "bytes": 736,
+      "sha256": "ce74c02f149ca07a1635d7ffc21d3efd4607d717c132a9fdb7f4bdcfbdb77afd"
+    },
+    {
+      "name": "assets.mjs",
+      "type": "application/javascript+module",
+      "bytes": 17559,
+      "sha256": "48d7d71f471a6cbf28799d5abfe3f9e0a1450c74a50dff3deb72fe3fd064ed33"
+    },
+    {
+      "name": "browser-assets.mjs",
+      "type": "application/javascript+module",
+      "bytes": 43664,
+      "sha256": "dd63df8a46a087c3b70fa84a11f92c1473934b9d892ef65e9ae0d51cd123191c"
+    },
+    {
+      "name": "browser/attestation.js",
+      "type": "application/javascript+module",
+      "bytes": 10284,
+      "sha256": "c487a0633702e4bbc26b32f6e15051e31c18aaf17651755996a19e6cf8159b36"
+    },
+    {
+      "name": "browser/session-terms.js",
+      "type": "application/javascript+module",
+      "bytes": 6846,
+      "sha256": "b305d7b247348b334df88b1251f87a348e8e9996181ea4ae11a98816ec01bf0b"
+    },
+    {
+      "name": "dashboard.mjs",
+      "type": "application/javascript+module",
+      "bytes": 8497,
+      "sha256": "34fb0cd9cba5bc9755e8b224ac43c7be2c84cad53f2f64c2b18ef87d5726c396"
+    },
+    {
+      "name": "index.mjs",
+      "type": "application/javascript+module",
+      "bytes": 20862,
+      "sha256": "373685f6a11353b22a81e7eb4a972a777fa13814c4cef9c711a8a77b603f3853"
+    },
+    {
+      "name": "robot-booking.mjs",
+      "type": "application/javascript+module",
+      "bytes": 42769,
+      "sha256": "8b4904688ee02862a0d21846c17863f7f12eae6692e08369a0fd335e3920b0a6"
+    },
+    {
+      "name": "session-payment.mjs",
+      "type": "application/javascript+module",
+      "bytes": 2799,
+      "sha256": "63920607bb240593924a7b9e4f67f43afe8b29c45bd5b7b8051277ff196b51e7"
+    },
+    {
+      "name": "worker-payment.mjs",
+      "type": "application/javascript+module",
+      "bytes": 16007,
+      "sha256": "4a94a6a8191c6b42dee0e803215cb7723ed2b389ddf19b5aff9433f2707a4b65"
+    }
+  ]
+}

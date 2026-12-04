@@ -259,6 +259,22 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.ta.calls.count("attest"), 1)
         self.assertEqual(self.lab.lease.bundle()["platform_attestation_evidence_hex"], self.cmd["opening_attestation_hex"])
 
+    @patch.dict(os.environ, RENTAL_HOLD_KEY="a5" * 32, PAY_TO="seller", FEE_PAYER="sponsor", SERVER_URL="https://lab.test")
+    def test_private_hold_commitment_is_issued_once_for_the_attested_session(self):
+        now = lab_relay.time.time_ns() // 1_000_000
+        self.lab.hold_key = os.environ["RENTAL_HOLD_KEY"]
+        cmd = dict(self.attest_cmd, command_id="private", session_id="aa" * 32, opening_challenge="77" * 32,
+                   require_hold_proof=True, hold_expires_at=now + 110000, scope_mask=1)
+        self.lab.execute(cmd)
+        result = json.loads(self.db.execute("SELECT result FROM commands WHERE id='private'").fetchone()[0])
+        self.assertEqual(result["hold_mac"], lab_relay.rental_hold_mac(cmd, result["opening_attestation_hash"], "cell-1", self.lab.hold_key))
+        changed = dict(cmd, command_id="changed", scope_mask=3)
+        self.lab.execute(changed)
+        self.assertNotIn("hold_mac", self.lab.state["unsent_results"][-1])
+        for update in [dict(scope_mask=2), dict(hold_expires_at=now), dict(hold_expires_at=now + 200000)]:
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                lab_relay.rental_hold_mac(dict(cmd, **update), result["opening_attestation_hash"], "cell-1", self.lab.hold_key)
+
     def test_restart_reattests_before_begin_job_and_preserves_opening(self):
         lab = self.restart()
         lab.execute(self.cmd)

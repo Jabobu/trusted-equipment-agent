@@ -21,7 +21,7 @@ function signerFor(owner, key) {
   check(typeof key === 'string' && /^[a-f0-9]{64}$/i.test(key), 'Expected 32-byte Ed25519 signing key');
   return { accountAddress: AccountAddress.fromBase58(address(owner)), signer: buildBasicAccountSigner(key) };
 }
-export function parseWalletExport(bytes) {
+export function parseWalletKey(bytes) {
   try {
     const { type, v, environment, value } = parseWallet(String(bytes));
     check(type === 'concordium-browser-wallet-account' && v === 0 && environment === 'testnet' &&
@@ -30,8 +30,12 @@ export function parseWalletExport(bytes) {
     check(credentials.threshold === 1 && credentials.keys['0'].threshold === 1, 'unsupported threshold');
     const { signKey, verifyKey } = credentials.keys[0].keys[0];
     check(derivedPublicKey(signKey) === verifyKey.toLowerCase(), 'invalid exported key');
-    return signerFor(value.address, signKey);
+    return { owner: address(value.address), key: signKey };
   } catch { throw new Error('Expected a single-signature browser wallet export'); }
+}
+export function parseWalletExport(bytes) {
+  const { owner, key } = parseWalletKey(bytes);
+  return signerFor(owner, key);
 }
 export async function loadSigner(file = process.env.WALLET_EXPORT, env = process.env) {
   if (!file) return signerFor(env.ADDRESS, env.PRIVATE_KEY);
@@ -51,6 +55,22 @@ export async function trustedSponsors(base, fetchImpl = fetch) {
   return supported.kinds.filter(k => k.x402Version === 2 && k.scheme === 'exact' && k.network === NETWORK)
     .map(k => address(k.extra?.feePayer));
 }
+export async function checkWallet(owner, settings, node, fetchImpl, privateKey) {
+  const account = AccountAddress.fromBase58(address(owner));
+  const base = httpUrl(settings.rentalFacilitatorUrl ?? settings.serverUrl ?? settings.facilitatorUrl);
+  const [info, next, supported, health, fees] = await Promise.all([
+    node.getAccountInfo(account), node.getNextAccountNonce(account), trustedSponsors(base, fetchImpl),
+    fetchJson(new URL('/health', base), fetchImpl),
+    fetchJson(new URL('/fees?payTo=' + address(settings.payTo || owner), base), fetchImpl).catch(() => ({ available: false })),
+  ]);
+  const pin = settings.trustedFeePayer || settings.rentalFeePayer ||
+    ((!settings.serverUrl || settings.rentalFacilitatorUrl) && settings.feePayer);
+  check(pin ? supported.includes(address(pin)) : supported.length > 0, 'Configured sponsor unavailable');
+  if (privateKey) checkRawKey(info, privateKey);
+  return { address: owner, balanceMicroCcd: info.accountAmount.microCcdAmount.toString(),
+    nonce: next.nonce.value.toString(), allFinal: next.allFinal, credentialIndices: Object.keys(info.accountCredentials),
+    threshold: info.accountThreshold, health, fees, feePayers: supported };
+}
 main(import.meta.url, async () => {
   const { positionals: [command, argument] } = args([]);
   if (command === 'parse-export') {
@@ -64,17 +84,6 @@ main(import.meta.url, async () => {
     console.log('Testnet faucet request accepted for ' + address(argument || process.env.ADDRESS));
   } else if (command === 'check') {
     const owner = argument || process.env.ADDRESS || AccountAddress.toBase58((await loadSigner()).accountAddress);
-    const account = AccountAddress.fromBase58(address(owner));
-    const node = nodeClient();
-    const base = httpUrl(config().facilitatorUrl);
-    const [info, next, supported, health, fees] = await Promise.all([
-      node.getAccountInfo(account), node.getNextAccountNonce(account), trustedSponsors(base),
-      fetchJson(new URL('/health', base)), fetchJson(new URL('/fees?payTo=' + address(config().payTo || owner), base)).catch(() => ({ available: false })),
-    ]);
-    check(supported.includes(address(config().trustedFeePayer ?? config().feePayer)), 'Configured sponsor unavailable');
-    if (process.env.PRIVATE_KEY) checkRawKey(info, process.env.PRIVATE_KEY);
-    console.log(JSON.stringify({ address: owner, balanceMicroCcd: info.accountAmount.microCcdAmount.toString(),
-      nonce: next.nonce.value.toString(), allFinal: next.allFinal, credentialIndices: Object.keys(info.accountCredentials),
-      threshold: info.accountThreshold, health, fees, feePayers: supported }, null, 2));
+    console.log(JSON.stringify(await checkWallet(owner, config(), nodeClient(), fetch, process.env.PRIVATE_KEY), null, 2));
   } else throw new Error('Use parse-export <file>, check [address], or faucet <address>');
 });

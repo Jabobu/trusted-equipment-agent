@@ -5,6 +5,7 @@
   "build": { "command": "npm --prefix .. run build" },
   "keep_vars": true,
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false }, "traces": { "enabled": false } },
+  "vpc_services": [{ "binding": "RENTAL_SPONSOR", "service_id": "01a241bc-4d55-7e42-9573-9d349e06cd5a", "remote": true }],
   "durable_objects": { "bindings": [
     { "name": "PURCHASE_LEDGER", "class_name": "PurchaseLedgerDO" },
     { "name": "ROBOT_BOOKING", "class_name": "RobotBookingDO" }

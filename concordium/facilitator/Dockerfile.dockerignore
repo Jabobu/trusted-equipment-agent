@@ -1,0 +1,15 @@
+**
+!package.json
+!package-lock.json
+!src/config.mjs
+!src/limits.mjs
+!src/wallet-tools.mjs
+!worker/src/worker-payment.mjs
+!worker/src/browser/session-terms.js
+!worker/src/browser/attestation.js
+!data/hardware-profile.cell-1.json
+!facilitator/server.mjs
+!facilitator/policy.mjs
+!facilitator/prepare.mjs
+!facilitator/store.mjs
+!facilitator/recover.mjs

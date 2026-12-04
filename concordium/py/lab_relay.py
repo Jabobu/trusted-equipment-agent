@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import fcntl
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -139,17 +140,41 @@ def verified_command_opening(cmd):
     return att
 
 
-def verify_payment(cmd, origin, robot, *, archived_v1=False):
-    f = cmd["fields"]
+def payment_fields(cmd, origin, robot, f, include_opening):
     expected = dict(v=f["v"], kind="robot_session", network=NETWORK, origin=origin,
                     robot_id=robot, session_id=cmd["session_id"], job_id=cmd["job_id"],
                     scope_mask=cmd["scope_mask"], hold_expires_at=f["hold_expires_at"])
-    if not (archived_v1 and f["v"] == 1):
-        verified_command_opening(cmd)
+    if include_opening:
         for key in ("opening_challenge", "opening_attestation_hash", "hardware_profile_sha256"):
             expected[key] = f[key]
     expected.update(amount=os.getenv("PRICE_MICRO_CCD", "10000"), asset="CCD",
                     pay_to=os.environ["PAY_TO"], fee_payer=os.environ["FEE_PAYER"])
+    return expected
+
+
+def rental_hold_mac(cmd, opening_hash, robot, key):
+    if (not isinstance(key, str) or not re.fullmatch("[0-9a-fA-F]{64}", key)
+            or key.lower() == os.getenv("RELAY_TOKEN", "").lower()):
+        raise ValueError("Expected a separate 32-byte rental hold key")
+    expiry = cmd.get("hold_expires_at")
+    now = time.time_ns() // 1_000_000
+    if (type(expiry) is not int or not now < expiry <= now + 135000 or
+            type(cmd.get("scope_mask")) is not int or cmd["scope_mask"] not in (1, 3) or
+            not all(isinstance(cmd.get(k), str) and re.fullmatch("[0-9a-f]{64}", cmd[k])
+                    for k in ("session_id", "job_id"))):
+        raise ValueError("Invalid rental hold")
+    opening = dict(cmd, v=2, opening_attestation_hash=opening_hash)
+    fields = payment_fields(cmd, os.environ["SERVER_URL"].rstrip("/"), robot, opening, True)
+    message = b"concordium-rental-hold-v1\0" + json.dumps(fields, separators=(",", ":")).encode()
+    return hmac.digest(bytes.fromhex(key), message, "sha256").hex()
+
+
+def verify_payment(cmd, origin, robot, *, archived_v1=False):
+    f = cmd["fields"]
+    include_opening = not (archived_v1 and f["v"] == 1)
+    if include_opening:
+        verified_command_opening(cmd)
+    expected = payment_fields(cmd, origin, robot, f, include_opening)
     tx = cmd["transaction"]
     if (type(f["v"]) is not int or type(f["hold_expires_at"]) is not int or
             type(cmd["scope_mask"]) is not int or type(f["scope_mask"]) is not int or
@@ -308,11 +333,12 @@ class SnapshotUploader:
 
 
 class Lab:
-    def __init__(self, site, folder, db, controller_mode="headless"):
+    def __init__(self, site, folder, db, controller_mode="headless", hold_key=None):
         import step1_proof_of_life as hardware
         self.hardware = hardware
         self.site, self.folder, self.db = site, folder, db
         self.controller_mode = controller_mode
+        self.hold_key = hold_key
         self.db_lock = Lock()
         db.execute("CREATE TABLE IF NOT EXISTS snapshot_upload (endpoint TEXT PRIMARY KEY, digest TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS snapshot_sequence (endpoint TEXT PRIMARY KEY, seq INTEGER NOT NULL)")
@@ -542,6 +568,8 @@ class Lab:
             evidence = self.relay.call({"op": "attest", "challenge_hex": challenge})["evidence_hex"]
             att = self.hardware.verify_opening(evidence, challenge)
             digest = hashlib.sha256(bytes.fromhex(evidence)).hexdigest()
+            if cmd.get("require_hold_proof"):
+                result["hold_mac"] = rental_hold_mac(cmd, digest, self.hardware.HARDWARE_PROFILE["robot_id"], self.hold_key)
             prepayment = dict(session_id=cmd["session_id"], opening_challenge=challenge,
                                    opening_attestation_hex=evidence, opening_attestation_hash=digest,
                                    receipt_public_key=att.receipt_public_key.hex(), relay_tag=s["relay_tag"],
@@ -733,7 +761,9 @@ def main():
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.umask(0o077)
     with recovery_db(folder) as db:
-        lab = Lab(json.loads(Path(args.site).read_text()), folder, db, controller_mode=args.controller_mode)
+        # The relay authenticates holds locally. Child controllers and capture processes do not need its key.
+        hold_key = os.environ.pop("RENTAL_HOLD_KEY", None)
+        lab = Lab(json.loads(Path(args.site).read_text()), folder, db, controller_mode=args.controller_mode, hold_key=hold_key)
 
         def terminate(*_):
             raise KeyboardInterrupt

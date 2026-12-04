@@ -9,7 +9,7 @@ Rent exclusive access to **Robot cell 01** (`cell-1`): an NVIDIA Jetson Orin Nan
 - **Public Badge Verification:** https://agent-registry-mcp.concordium.com/v1/check-badge/{{badgeTokenAddress}}
 - **Concordium Hosted MCP:** https://agent-registry-mcp.concordium.com/mcp
 - **Authorized Payout Wallet (`payTo`):** `{{payTo}}`
-- **Sponsored Fee Payer (`feePayer`):** `{{feePayer}}`
+- **Sponsored Fee Payer (`feePayer`):** `{{feePayer}}` is {{sponsorHost}}, separate from the payout account (`payTo`).
 - **Session Price:** `{{priceCcd}} test CCD` (`{{priceMicroCcd}}` microCCD · network fee paid by sponsor)
 - **Source & Buyer CLI:** https://github.com/Jabobu/trusted-equipment-agent
 
