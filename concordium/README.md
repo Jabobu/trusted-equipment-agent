@@ -116,11 +116,12 @@ The facilitator verifies each new opening against the bundled hardware profile a
 | --- | --- |
 | Dashboard & API | https://trusted-equipment-agent.jabobu.workers.dev/ |
 | Buyer Guide (Markdown) | https://trusted-equipment-agent.jabobu.workers.dev/agent-guide.md |
-| Previously deployed Agent Card | https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json (`7fda7201...`) |
+| Pinned Agent Card | https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json (`99c9f141...`) |
 | Verified Badge (`#1655`, `VALID`) | https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ |
 | CIS-8004 Mint Tx (`12802,0`) | https://ccdexplorer.io/testnet/transaction/b878776ea9953f734f4fbad7f19c8062342c486705e753576de579a3234cb07a |
-| CIS-8004 Card Pin Tx (`setAgentURI`) | https://ccdexplorer.io/testnet/transaction/d1e79f1368f563287a6f8c14f3c1f1df4dc1b259ed87b150a5db9ff6c850516a |
+| CIS-8004 Card Pin Tx (`setAgentURI`) | https://ccdexplorer.io/testnet/transaction/318da04834ab9ad74c89db7d0c58813267577213296e55c154fa7215f433fe1b |
 | Live Paid Visual Session Tx (A + B + Close) | https://ccdexplorer.io/testnet/transaction/a058fbd187cf98bac81a1ca1f89d55411bb35eaae8059409fb3f8c9094effda7 |
+| Self-hosted rental sponsor | [Finalized testnet payment](https://ccdexplorer.io/testnet/transaction/27f4fe34e26a2a9ef4111c162ee3f52ccd56cbd1b0a8439fdc025cc2a0b8f031) · [Move A, Move B and terminal receipt](https://trusted-equipment-agent.jabobu.workers.dev/v1/robots/cell-1/sessions/b0829493742a89351957edfa7df7616220daa107caeccddc2f784c345321d44e) |
 | Live Paid Execution Report Tx | https://ccdexplorer.io/testnet/transaction/5cfba96291fd45022956b3f9b34aeb70bec8c1467aa7b0e4a16bd0555d2563f1 |
 
 ### Outbound Lab Relay & Visual Preview

@@ -7,18 +7,20 @@ An autonomous buyer agent discovers a hardware-enforced robot cell (`cell-1`), v
 ### Live Testnet Deployment & On-Chain Proof
 
 - **Live Dashboard:** https://trusted-equipment-agent.jabobu.workers.dev/
-- **Pinned CIS-8004 Agent Card (`d239d3d0...`):** https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json
+- **Pinned CIS-8004 Agent Card (`99c9f141...`):** https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json
 - **Hosted Concordium Badge Check (`VALID`, token `#1655`):** https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ
 - **CIS-8004 Mint Tx (`12802,0`, token `#1655`):** https://ccdexplorer.io/testnet/transaction/b878776ea9953f734f4fbad7f19c8062342c486705e753576de579a3234cb07a
-- **CIS-8004 Card Pin Tx (`setAgentURI`):** https://ccdexplorer.io/testnet/transaction/2277d6248b901f3e7815bf96a845413cf0a019aa61881d3d5178ed4f371aa93f
+- **CIS-8004 Card Pin Tx (`setAgentURI`):** https://ccdexplorer.io/testnet/transaction/318da04834ab9ad74c89db7d0c58813267577213296e55c154fa7215f433fe1b
 - **Live Paid Visual Robot Session Tx (Moves A + B + Close):** https://ccdexplorer.io/testnet/transaction/a058fbd187cf98bac81a1ca1f89d55411bb35eaae8059409fb3f8c9094effda7
+- **Self-hosted rental sponsor** · [Finalized testnet payment](https://ccdexplorer.io/testnet/transaction/27f4fe34e26a2a9ef4111c162ee3f52ccd56cbd1b0a8439fdc025cc2a0b8f031) · [Move A, Move B and terminal receipt](https://trusted-equipment-agent.jabobu.workers.dev/v1/robots/cell-1/sessions/b0829493742a89351957edfa7df7616220daa107caeccddc2f784c345321d44e)
 - **Live Paid Execution Report Tx:** https://ccdexplorer.io/testnet/transaction/5cfba96291fd45022956b3f9b34aeb70bec8c1467aa7b0e4a16bd0555d2563f1
 
 ```mermaid
 flowchart LR
   Buyer["Buyer Agent CLI<br/>(badge check + x402 + verifier)"] -->|"1. Check badge #1655"| MCP["Concordium Agent Registry MCP<br/>(CIS-8004 12802,0)"]
   Buyer -->|"2. Reserve / Pay / Move A,B / Close"| Worker["Cloudflare Worker + RobotBookingDO<br/>(exclusive lock + live dashboard)"]
-  Worker -->|"3. Verify & Settle (0 buyer gas)"| Fizzl["Concordium x402 Facilitator<br/>+ Testnet"]
+  Worker -->|"3. Verify & Settle over private Workers VPC (0 buyer gas)"| Sponsor["Self-hosted x402 Rental Sponsor<br/>(NUC Docker + outbound Cloudflare Tunnel)"]
+  Sponsor -->|"Co-sign + submit V1 sponsored tx"| Chain["Concordium Testnet"]
   Relay["Outbound Lab Relay (NUC)<br/>(zero inbound ports + 1 fps XRes preview)"] -->|"4. Adaptive HTTPS poll + snapshots"| Worker
   Relay -->|"5. Verify finality"| Proxy["Concordium Testnet Wallet Proxy"]
   Relay -->|"6. Open lease + co-sign ReceiptV2"| Jetson["Jetson Orin Nano OP-TEE TA<br/>(877663a7-...)"]
@@ -26,7 +28,7 @@ flowchart LR
 ```
 
 - **Quickstart & Full Documentation:** [`concordium/README.md`](concordium/README.md) · [`concordium/SESSION_SPEC.md`](concordium/SESSION_SPEC.md) · [`concordium/DEMO_SCRIPT.md`](concordium/DEMO_SCRIPT.md) · [`docs/CONCORDIUM_GO_LIVE_PLAN.md`](docs/CONCORDIUM_GO_LIVE_PLAN.md)
-- **Run All Automated Checks (62 Node + 29 Python tests, zero funded accounts needed):**
+- **Run the Concordium checks** with Node 24 and the [Python test dependencies](concordium/README.md#run-the-checks). The suite uses test wallets and local payment fixtures.
   ```sh
   npm --prefix concordium ci
   npm --prefix concordium test
