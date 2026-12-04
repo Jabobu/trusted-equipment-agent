@@ -422,6 +422,20 @@ def verify_opening(evidence, challenge):
     return att
 
 
+_PINNED_SCENE_CACHE: tuple | None = None
+
+
+def _load_pinned_scene_modules(scene_path: str, manifest_path: str):
+    global _PINNED_SCENE_CACHE
+    key = (pinned_scene, modules, str(Path(scene_path).resolve()), str(Path(manifest_path).resolve()))
+    if _PINNED_SCENE_CACHE is not None and _PINNED_SCENE_CACHE[0] == key:
+        return _PINNED_SCENE_CACHE[1]
+    pinned_scene(scene_path, manifest_path)
+    loaded = modules()
+    _PINNED_SCENE_CACHE = (key, loaded)
+    return loaded
+
+
 class VerifiedLease:
     """Run a hardware lease from confirmed receipts and a checkpointed buyer key."""
     def __init__(self, site, relay, state, checkpoint):
@@ -440,8 +454,9 @@ class VerifiedLease:
         runtime_path = str(ws_root / "public" / "runtime-normal.json")
         policy_fp = ctrl["policy_fingerprint"]
 
-        pinned_scene(scene_path, manifest_path)
-        self.protocol, _, self.fixture, scene_mod, _, self.checker_module = modules()
+        self.protocol, _, self.fixture, scene_mod, _, self.checker_module = _load_pinned_scene_modules(
+            scene_path, manifest_path
+        )
         pins = trusted_identity_pins(manifest_path)
         policy, self.fingerprint = require_lease_policy(policy_path, self.protocol, self.fixture, scene_mod, policy_fp, pins)
         self.descriptor = policy["descriptor"]
