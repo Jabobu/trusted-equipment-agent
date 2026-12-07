@@ -1,3 +1,4 @@
+import { HARDWARE_PROFILE, HARDWARE_PROFILE_SHA256 } from './assets.mjs';
 export { toSignableSponsorTx } from './browser/session-terms.js';
 
 const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll("'", '&#39;');
@@ -29,6 +30,8 @@ button{background:#2d4034;color:#d3f7bc;border:1px solid #597c65;border-radius:8
 button:hover{background:#385141;border-color:#b5f68c}
 button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere}#browser-checkout select{max-width:100%;background:#111815;color:inherit;border:1px solid #597c65;border-radius:6px;padding:8px}
 #browser-checkout .actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
+#browser-checkout details{margin:12px 0;padding:10px 12px;border:1px solid #394a3f;border-radius:8px}
+#browser-checkout summary{color:#d3f7bc;cursor:pointer}
 @media(max-width:680px){.grid{display:block}main{padding-top:4px}.pair{justify-content:flex-start}}
 </style><main><header><strong>Equipment leasing / Testnet</strong><a href="https://agent-registry-mcp.concordium.com/v1/badge-check/${esc(badge)}">Verified by Concordium · #1655 ↗</a></header>
 <h1>Robot cell 01</h1><p>${esc(price)} test CCD · network fee paid by sponsor</p><small>Estimated payment finality ~10 seconds</small>
@@ -39,6 +42,13 @@ button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere
 <h2>Rent in browser (Concordium Wallet for Web)</h2><div class="card">
 <p>This Worker-served checkout verifies a fresh Jetson signature against the operator’s CIS-8004 hardware fingerprint before payment. For independent verification, run the buyer CLI with <code>--hardware-profile</code> and your own expected profile.</p>
 <p>The CLI checks pre-payment liveness and receipt-key continuity through the final receipt. The relay holds the ephemeral client key that co-signs ROS moves.</p>
+<details>
+<summary>View pinned cell-1 hardware profile (${HARDWARE_PROFILE_SHA256.slice(0, 8)}…)</summary>
+<p>Operator-endorsed in CIS-8004 badge #1655 · SHA-256 <code>${HARDWARE_PROFILE_SHA256}</code>. Browser checkout automatically verifies a live Jetson challenge against this profile before opening your wallet.</p>
+<div class="actions"><a href="/hardware-profile.cell-1.json" download="hardware-profile.cell-1.json">Download hardware-profile.cell-1.json</a>
+<a href="/.well-known/agent-card.json">Pinned Agent Card ↗</a></div>
+<pre class="prompt">${esc(JSON.stringify(HARDWARE_PROFILE, null, 2))}</pre>
+</details>
 <button type="button" id="wallet-connect">Connect Concordium Wallet</button> <small id="wallet-account"></small>
 <p id="wallet-account-picker" hidden><label for="wallet-account-select">Pay from</label> <select id="wallet-account-select"></select></p>
 <div id="wallet-account-help" hidden>
@@ -59,7 +69,7 @@ button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere
 <small>Works anytime — even while the rig is offline or occupied.</small>
 <pre class="prompt" id="inspect-prompt">${esc(inspectPrompt)}</pre></div>
 <div class="card"><div class="row"><strong>Rent with an agent · ${esc(price)} test CCD</strong><span><button type="button" id="copy-rent">Copy rental prompt</button> <a href="/agent-guide.md">Buyer guide (/agent-guide.md) ↗</a></span></div>
-<small>Have your funded testnet buyer wallet and saved cell-1 hardware profile ready. One lease covers both moves (<code>rent --scope 3</code>).</small>
+<small>Have your funded testnet buyer wallet and saved <a href="/hardware-profile.cell-1.json" download="hardware-profile.cell-1.json">cell-1 hardware profile</a> ready. One lease covers both moves (<code>rent --scope 3</code>).</small>
 <pre class="prompt" id="rent-prompt">${esc(rentPrompt)}</pre></div>
 </section>
 <section><h2>Recent sessions</h2><ol id="recent"></ol></section></main>

@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { AGENT_CARD_TEXT, INITIAL_REPORTS } from './assets.mjs';
+import { AGENT_CARD_TEXT, HARDWARE_PROFILE, INITIAL_REPORTS } from './assets.mjs';
 import { DASHBOARD_JS, ATTESTATION_JS, CHECKOUT_JS, SESSION_TERMS_JS } from './browser-assets.mjs';
 
 import { NETWORK, DEFINITE_REFUSALS, sha256Hex, encodeBase64Json, decodeBase64Json, isHashHex,
@@ -238,6 +238,11 @@ export async function handleRequest(request, env, { fetchImpl = fetch } = {}) {
     if (/^\/(?:v1|internal)\/robots\//.test(url.pathname)) return await handleRobotRoutes(request, env, { fetchImpl });
     if (request.method !== 'GET') return jsonResponse(405, { error: 'GET required' });
 
+    if (url.pathname === '/hardware-profile.cell-1.json') {
+      return new Response(JSON.stringify(HARDWARE_PROFILE, null, 2) + '\n', {
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache' },
+      });
+    }
     if (url.pathname === '/supported') return jsonResponse(200, { kinds: [{ x402Version: 2, scheme: 'exact',
       network: NETWORK, extra: { feePayer: rentalFeePayer(env) } }] });
     const reports = buildReportsMap();

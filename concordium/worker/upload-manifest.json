@@ -41,14 +41,14 @@
     {
       "name": "dashboard.mjs",
       "type": "application/javascript+module",
-      "bytes": 9168,
-      "sha256": "a4323d4eb945f0c73a7de40493c7fd950a6a3709f2025e05f93df03f67cc3957"
+      "bytes": 10108,
+      "sha256": "ea54b6f1b3d068e92c149b93a8ea2be4717a7859d9cb67b28049f09af01ce99e"
     },
     {
       "name": "index.mjs",
       "type": "application/javascript+module",
-      "bytes": 20862,
-      "sha256": "373685f6a11353b22a81e7eb4a972a777fa13814c4cef9c711a8a77b603f3853"
+      "bytes": 21135,
+      "sha256": "1850c1e4b7609413fad62c8a1b4fd833ece6a3fcbb87cb3fe02928545a5c494e"
     },
     {
       "name": "robot-booking.mjs",

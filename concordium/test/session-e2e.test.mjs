@@ -12,6 +12,7 @@ import { runInNewContext } from 'node:vm';
 import { AccountAddress, CcdAmount, DataBlob, TransactionExpiry, BlockHash, TransactionHash, SequenceNumber, buildBasicAccountSigner } from '@concordium/web-sdk';
 import { CborMemo } from '@concordium/web-sdk/plt';
 import { browserCheckout } from '../worker/src/browser/checkout.js';
+import { HARDWARE_PROFILE_SHA256 } from '../worker/src/assets.mjs';
 import { DASHBOARD_JS, CHECKOUT_JS, SESSION_TERMS_JS, ATTESTATION_JS } from '../worker/src/browser-assets.mjs';
 import { toSignableSponsorTx } from '../worker/src/dashboard.mjs';
 import { Transaction } from '@concordium/web-sdk/transactions';
@@ -251,6 +252,29 @@ test('Worker serves the exact browser module bytes with revalidation', async t =
   assert.match(html, /<code>rent --scope 3<\/code>/);
   assert.match(html, /<select id="wallet-account-select">/);
   assert.doesNotMatch(html, /id="wallet-disconnect"/);
+});
+
+test('Worker serves the pinned hardware profile byte-for-byte and links it from both checkout paths', async t => {
+  const s = setup(t);
+  const filename = 'hardware-profile.cell-1.json';
+  const response = await s.req('/' + filename);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(response.headers.get('cache-control'), 'no-cache');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), await readFile(profileFile));
+  assert.equal((await s.req('/' + filename, 'POST')).status, 405);
+
+  const page = await s.req('/');
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  const checkout = html.match(/<section id="browser-checkout"[^>]*>([\s\S]*?)<\/section>/)[1];
+  const drawer = checkout.match(/<details>([\s\S]*?)<\/details>/)[1];
+  const download = `<a href="/${filename}" download="${filename}">`;
+  assert.ok(drawer.includes(`<summary>View pinned cell-1 hardware profile (${HARDWARE_PROFILE_SHA256.slice(0, 8)}…)</summary>`));
+  assert.ok(drawer.includes(`<code>${HARDWARE_PROFILE_SHA256}</code>`));
+  assert.ok(drawer.includes(download));
+  const agentPanel = html.match(/<section id="agent-panel">([\s\S]*?)<\/section>/)[1];
+  assert.ok(agentPanel.includes(download + 'cell-1 hardware profile</a>'));
 });
 
 test('relay credentials, bounded JPEG storage, public dashboard and immutable card', async t => {
