@@ -1,23 +1,19 @@
 # ≤3-Minute Live Demo Script — Trusted Equipment Leasing Agent
 
-**Target runtime:** ~2m 45s (cleanly under 3 minutes; record the desktop with the standalone Isaac Sim window on one side, browser at `https://trusted-equipment-agent.jabobu.workers.dev/` on the other, and a small terminal for buyer CLI commands).
+**Recorded agent run (2m 49s).** A remote OpenAI Codex buyer starts in a folder containing only `buyer-wallet.export` and `hardware-profile.cell-1.json`. One plain-English instruction takes it from discovery through hardware verification, payment, two moves and close. [Watch the video](https://www.youtube.com/watch?v=pL_Bt6ILj4Q)
+
+The timeline below is a 2m 45s live walkthrough. It includes two optional checks for a presenter to show live, a redirected payout quote and a second visitor trying to book the occupied cell.
 
 ---
 
 ## Pre-Flight Checklist (Before Pressing Record)
 
 1. Confirm Jetson Orin Nano is reachable (`ssh jetson@192.168.55.1 true`) and TA is `idle`.
-2. Start the visual lab relay on the NUC (takes ~12s to open the Isaac Sim window and upload the initial `Checked frame` snapshot):
-   ```sh
-   cd concordium
-   set -a && source .env && set +a
-   read -r RELAY_TOKEN < .secrets/relay.token && export RELAY_TOKEN
-   /home/nuc/Documents/secure-leasing/.s6-local/v1-agents/envs/customer-prc-venv-20261114/bin/python -u py/lab_relay.py --controller-mode visual
-   ```
+2. Confirm the configured visual lab relay on the NUC has opened the Isaac Sim window and uploaded the initial **Checked frame**. [Relay setup](README.md#outbound-lab-relay--visual-preview)
 3. Arrange screen layout:
    - **Left:** Standalone Isaac Sim 6.0 viewport (`Viewport`, 1200×900)
    - **Top-right:** Browser tab open to `https://trusted-equipment-agent.jabobu.workers.dev/` showing **`AVAILABLE` · `Online`** and the initial **`Checked frame`** snapshot
-   - **Bottom-right:** Terminal in `concordium/` ready for buyer CLI commands
+   - **Bottom-right:** Terminal in `concordium/` with a configured testnet buyer and a 10,000 microCCD spend cap. The commands below use the checkout's hardware profile. To reproduce the recorded buyer's independent check, substitute the path to the buyer's previously saved profile. [Buyer configuration](https://trusted-equipment-agent.jabobu.workers.dev/agent-guide.md)
 4. Optional: keep a second browser tab ready on the live badge check (`https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ`) and CCDExplorer.
 
 ---
@@ -43,30 +39,31 @@
 ### 0:45 – 1:45 | Live Paid Exclusive Session: Rent + Move A + 1 fps Browser Preview
 - **Run:**
   ```sh
-  node --env-file=.env.buyer src/session-client.mjs rent --scope 3
+  node --env-file=.env.buyer src/session-client.mjs status
+  node --env-file=.env.buyer src/session-client.mjs rent --scope 3 --hardware-profile data/hardware-profile.cell-1.json
   ```
 - **Show (while running ~55s):**
   - Dashboard flips **`AVAILABLE` → `RESERVED` → `IN_USE`**, showing the finalized **CCDExplorer link** (`0.01 test CCD`, 0 buyer gas fee, memo-committed to `session_id` + `job_id` + `scope_mask: 3`).
   - Isaac Sim animates **Move A** smoothly on the left (red block `R1` picked and placed into zone `A`).
   - Dashboard updates **`Live preview · <time>`** every second during motion via external XRes/XComposite capture (zero extra physics steps!), then finishes on **`Checked frame · <time>`** with `Move A · completed · SceneChecker CONFORMANT · ReceiptV2 ...`.
-- **Say:** *"One sponsored Concordium x402 payment commits to the exact hardware job ID and allowed scope. Our outbound lab relay independently verifies finality on-chain, opens the lease inside the Jetson OP-TEE Trusted Application, runs Move A in Isaac Sim, and streams 1 fps preview frames without touching the signed physics loop."*
+- **Say:** *"Before signing, the buyer checks the Jetson's signature on a fresh 32-byte challenge against its saved profile. The payment memo commits to the challenge, attestation and profile hashes, job and scope. Once the relay verifies finality, Move A runs in Isaac Sim. The buyer checks its receipt against the key the Jetson attested before payment."*
 
 ### 1:45 – 2:00 | Two-Visitor Exclusivity Lock (Paused After Move A)
 - **Run (in terminal while paused in `IN_USE · waiting_for_buyer`):**
   ```sh
   curl -sS -i -X POST https://trusted-equipment-agent.jabobu.workers.dev/v1/robots/cell-1/sessions \
     -H "Content-Type: application/json" \
-    -H "X-Session-Secret: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" \
-    -d '{"scope_mask":3}'
+    -H "X-Session-Secret: $(openssl rand -hex 32)" \
+    -d "{\"scope_mask\":3,\"opening_challenge\":\"$(openssl rand -hex 32)\"}"
   ```
 - **Show:** `HTTP/2 409` `{"error":"Session already reserved"}` — and dashboard clearly shows `IN_USE` with Move A done and waiting for the buyer.
 - **Say:** *"While the buyer decides whether to run Move B, Cloudflare's SQLite Durable Object holds exclusive access — a second visitor immediately sees `IN_USE` and gets `409 Conflict` before spending a single microCCD."*
 
 ### 2:00 – 2:45 | Move B (Same Paid Session) + Hardware Close + Receipts
-- **Run (replace `<SESSION_ID>` from the `rent` output — you can speed up the ~48s Move B animation 2× in video editing if desired to stay well under 3:00!):**
+- **Run** with `SESSION_ID` set to the `session_id` from the verified Move A result.
   ```sh
-  node --env-file=.env.buyer src/session-client.mjs move --session <SESSION_ID> --move B
-  node --env-file=.env.buyer src/session-client.mjs close --session <SESSION_ID>
+  node --env-file=.env.buyer src/session-client.mjs move --session "$SESSION_ID" --move B --hardware-profile data/hardware-profile.cell-1.json
+  node --env-file=.env.buyer src/session-client.mjs close --session "$SESSION_ID" --hardware-profile data/hardware-profile.cell-1.json
   ```
 - **Show:**
   - Move B moves blue block `B1` into zone `B` under the **same** paid session (no second payment), updates the `Checked frame` snapshot and `ReceiptV2` (`seq=2`).
@@ -78,10 +75,12 @@
 ## Live Verified Testnet Links (For Submission Form)
 
 - **Live Dashboard:** https://trusted-equipment-agent.jabobu.workers.dev/
-- **Pinned CIS-8004 Agent Card (`d239d3d0...`):** https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json
+- **Recorded agent demo (2m 49s)** · [YouTube](https://www.youtube.com/watch?v=pL_Bt6ILj4Q) · [Finalized payment](https://ccdexplorer.io/testnet/transaction/212606fc96e9fad0fe8bacac082d247765c727e336cf312405ffdb656a97fcec) · [Session JSON](https://trusted-equipment-agent.jabobu.workers.dev/v1/robots/cell-1/sessions/5fc8f2c122521244aff97959908f585b396ce61e7c83340a3203455952a8cf44)
+- **Recorded terminal receipt** · `4c6e2821d54d2338025983d7af33cc2578c9d45da2f5816b9cb26e57fba1c937`
+- **Pinned CIS-8004 Agent Card (`99c9f1410343c023a8666db819e77762e3407f6ab0f4a9b1c4a95332cb40bb8f`):** https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json
 - **Hosted Concordium Badge Check (`VALID`, token `#1655`):** https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ
 - **CIS-8004 Mint Tx (`12802,0`, token `#1655`):** https://ccdexplorer.io/testnet/transaction/b878776ea9953f734f4fbad7f19c8062342c486705e753576de579a3234cb07a
-- **CIS-8004 Agent Card Pin Tx (`setAgentURI`):** https://ccdexplorer.io/testnet/transaction/2277d6248b901f3e7815bf96a845413cf0a019aa61881d3d5178ed4f371aa93f
+- **CIS-8004 Agent Card Pin Tx (`setAgentURI`):** https://ccdexplorer.io/testnet/transaction/318da04834ab9ad74c89db7d0c58813267577213296e55c154fa7215f433fe1b
 - **Live Paid Visual Robot Session Tx (Moves A + B + Close, 0.01 test CCD, 0 buyer fee):** https://ccdexplorer.io/testnet/transaction/a058fbd187cf98bac81a1ca1f89d55411bb35eaae8059409fb3f8c9094effda7
 - **Live Paid Report Purchase Tx:** https://ccdexplorer.io/testnet/transaction/5cfba96291fd45022956b3f9b34aeb70bec8c1467aa7b0e4a16bd0555d2563f1
 - **Public GitHub Repo:** https://github.com/Jabobu/trusted-equipment-agent

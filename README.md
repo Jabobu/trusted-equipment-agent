@@ -6,6 +6,8 @@ An autonomous buyer agent discovers a hardware-enforced robot cell (`cell-1`), v
 
 ### Live Testnet Deployment & On-Chain Proof
 
+- **Demo Video (2m 49s, Agent-Driven Run):** https://www.youtube.com/watch?v=pL_Bt6ILj4Q
+- **Recorded agent lease** · [Finalized 0.01 test CCD payment](https://ccdexplorer.io/testnet/transaction/212606fc96e9fad0fe8bacac082d247765c727e336cf312405ffdb656a97fcec) · [Public session JSON with opening attestation, both moves and terminal receipt](https://trusted-equipment-agent.jabobu.workers.dev/v1/robots/cell-1/sessions/5fc8f2c122521244aff97959908f585b396ce61e7c83340a3203455952a8cf44)
 - **Live Dashboard:** https://trusted-equipment-agent.jabobu.workers.dev/
 - **Pinned CIS-8004 Agent Card (`99c9f141...`):** https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json
 - **Hosted Concordium Badge Check (`VALID`, token `#1655`):** https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ
@@ -27,7 +29,7 @@ flowchart LR
   Jetson <-->|"7. Signed ROS 2 over Ethernet"| Isaac["Isaac Sim 6.0 + VisualGuard<br/>(Move A / Move B, 0 extra steps)"]
 ```
 
-- **Quickstart & Full Documentation:** [`concordium/README.md`](concordium/README.md) · [`concordium/SESSION_SPEC.md`](concordium/SESSION_SPEC.md) · [`concordium/DEMO_SCRIPT.md`](concordium/DEMO_SCRIPT.md) · [`docs/CONCORDIUM_GO_LIVE_PLAN.md`](docs/CONCORDIUM_GO_LIVE_PLAN.md)
+- **Quickstart & Full Documentation:** [`docs/SUBMISSION.md`](docs/SUBMISSION.md) · [`concordium/README.md`](concordium/README.md) · [`concordium/SESSION_SPEC.md`](concordium/SESSION_SPEC.md) · [`concordium/DEMO_SCRIPT.md`](concordium/DEMO_SCRIPT.md) · [`docs/CONCORDIUM_GO_LIVE_PLAN.md`](docs/CONCORDIUM_GO_LIVE_PLAN.md)
 - **Run the Concordium checks** with Node 24 and the [Python test dependencies](concordium/README.md#run-the-checks). The suite uses test wallets and local payment fixtures.
   ```sh
   npm --prefix concordium ci
