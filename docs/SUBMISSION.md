@@ -26,19 +26,46 @@ Before signing, the buyer checks availability and challenges a real NVIDIA Jetso
 
 After finality, the Jetson enforces the scope for Move A and Move B in NVIDIA Isaac Sim 6.0. The dashboard shows a 1 fps preview and a checked frame after each move. The buyer verifies Move A’s receipt before requesting Move B under the same payment. At close, it verifies the terminal `ReceiptV2` with the key attested before payment, and the cell returns to `AVAILABLE`. The payment and signed session record let a reviewer reconstruct which job was authorized and what ran, supporting the record-keeping objective of EU AI Act Article 12. [Article 12](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-12)
 
-The card’s hardware pin is the operator’s endorsement. A buyer can supply an independently obtained profile with `--hardware-profile`. Production requires OEM or auditor certification. The challenge and receipts establish pre-payment liveness and receipt-key continuity. The relay holds the ephemeral key that co-signs ROS commands. A SQLite Durable Object enforces exclusive booking. Escrow and execution disputes belong to the upstream V1 Aztec channel.
+The card’s hardware pin is the operator’s endorsement. A buyer can supply an independently obtained profile with `--hardware-profile`. Production requires OEM or auditor certification. The challenge and receipts establish pre-payment liveness and receipt-key continuity. The relay holds the ephemeral key that co-signs ROS commands. A SQLite Durable Object enforces exclusive booking. Receipt-based escrow and dispute resolution are production gates.
 
 ## How judges can verify in 60 seconds (0 CCD, no wallet needed)
 
 1. **Identity (15s).** Look for token #1655, `badge_valid: true` and `issues: []`. Match the registered payout wallet to `3t5ZygKT7hodMz2hSTVC3tS6xbGRsp7w2x9j8DZtdmpKgyjL4w`. The pinned SHA-256 of the exact Agent Card bytes is `99c9f1410343c023a8666db819e77762e3407f6ab0f4a9b1c4a95332cb40bb8f`. [Hosted badge check](https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9W8fzBUqMm3agL4cpQ) · [Agent Card](https://trusted-equipment-agent.jabobu.workers.dev/.well-known/agent-card.json)
 2. **Payment (15s).** In CCDExplorer, check the finalized 0.01 test CCD transfer to that wallet. The fee payer is `3ARKipqpXXYXbEzC4oqAyh5prtVESbV5qUsEdktbBGGcMkEYWw`. Compare it with the sponsor advertised by the service. [Recorded transaction](https://ccdexplorer.io/testnet/transaction/212606fc96e9fad0fe8bacac082d247765c727e336cf312405ffdb656a97fcec) · [Sponsor discovery](https://trusted-equipment-agent.jabobu.workers.dev/supported)
-3. **Execution (30s).** Open the recorded session JSON. Match its `transaction` to CCDExplorer, find `scope_mask: 3` and both completed moves, then check the three values below. Compare `attested_receipt_public_key` to `bundle.receipt_public_key` to see which key the recorded buyer used to verify the receipts. [Recorded session JSON](https://trusted-equipment-agent.jabobu.workers.dev/v1/robots/cell-1/sessions/5fc8f2c122521244aff97959908f585b396ce61e7c83340a3203455952a8cf44)
+3. **Execution (30s).** Open the recorded session JSON. Match its `transaction` to CCDExplorer, find `scope_mask: 3` and both completed moves, then check the three values below. Compare the top-level `attested_receipt_public_key` with the receipt key decoded from `bundle.platform_attestation_evidence_hex` (bytes 132–195 inclusive, or hex characters 264–391 counting from zero). The buyer verifies the opening signature against its challenge and saved profile, then checks the receipt chain through terminal sequence 3 with that key. [Recorded session JSON](https://trusted-equipment-agent.jabobu.workers.dev/v1/robots/cell-1/sessions/5fc8f2c122521244aff97959908f585b396ce61e7c83340a3203455952a8cf44)
 
 | Session field | Expected SHA-256 |
 | --- | --- |
 | `hardware_profile_sha256` | `f09a402cd545af45cd200a0f9e538e9989ab65c9635725f52ea390ea53de924c` |
 | `opening_attestation_hash` | `dbacb7b611c79fe45d9bb9cc6e7fc35d09db6eb7f4b23f8e8647a552ee9a0eed` |
 | `terminal_receipt_hash` | `4c6e2821d54d2338025983d7af33cc2578c9d45da2f5816b9cb26e57fba1c937` |
+
+For a cryptographic check of the recording, run this from the repository root with Node 24. It only fetches the public session and uses the tracked hardware profile. The verifier checks the signed agreement, both signatures on each confirmed receipt, the links between receipts and the TA signature on close.
+
+```sh
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { hardwareProfileHash, verifyOpeningQuote, verifyRelayBundle } from './concordium/worker/src/browser/attestation.js';
+
+const id = '5fc8f2c122521244aff97959908f585b396ce61e7c83340a3203455952a8cf44';
+const response = await fetch('https://trusted-equipment-agent.jabobu.workers.dev/v1/robots/cell-1/sessions/' + id);
+assert.equal(response.status, 200);
+const session = await response.json();
+const profile = JSON.parse(readFileSync('concordium/data/hardware-profile.cell-1.json'));
+const pin = await hardwareProfileHash(profile);
+assert.equal(pin, 'f09a402cd545af45cd200a0f9e538e9989ab65c9635725f52ea390ea53de924c');
+const opening = await verifyOpeningQuote(session, session.opening_challenge, { profile, hardware_profile_sha256: pin });
+assert.equal(opening.receipt_public_key, session.attested_receipt_public_key);
+await verifyRelayBundle(session.bundle, session, profile);
+assert.equal(session.bundle.receipts.length, 3);
+const terminal = createHash('sha256').update(Buffer.from(session.bundle.terminal_receipt, 'hex')).digest('hex');
+assert.equal(terminal, '4c6e2821d54d2338025983d7af33cc2578c9d45da2f5816b9cb26e57fba1c937');
+assert.equal(terminal, session.terminal_receipt_hash);
+console.log('Opening and receipt chain verified through terminal sequence 3.');
+JS
+```
 
 ## Try it live with an agent or browser wallet
 

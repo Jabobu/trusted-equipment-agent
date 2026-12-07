@@ -19,7 +19,7 @@ MFG_RECEIPT_HEX_LEN = 668
 MFG_ATTEST_CHALLENGE_HEX_LEN = 64  # 32 bytes
 MFG_ATTEST_EVIDENCE_HEX_LEN = 884  # atomic P-256 evidence: 442 bytes
 MFG_ATTEST_PURPOSES = frozenset({"enrollment", "registration", "opening"})
-# Pending-abort control packages (protocol/abort/pending_abort.py).
+# Pending-abort control packages (runtime/cell/tee/ta/include/lease_execution_ta.h).
 MFG_Q9_ABORT_AUTH_HEX_LEN = 840  # 420 bytes
 MFG_Q9_ABORT_ACK_HEX_LEN = 640   # 320 bytes
 

@@ -1,5 +1,6 @@
 # Template user systemd service for 24/7 outbound lab relay operation.
 # Copy to ~/.config/systemd/user/trusted-equipment-relay.service, adjust paths,
+# select the operator’s PRC-capable Python in ExecStart, and
 # create concordium/.secrets/relay.env (mode 0600) with SERVER_URL, PAY_TO,
 # FEE_PAYER, PRICE_MICRO_CCD, and RELAY_TOKEN, then run:
 #   At sponsor cutover set the relay FEE_PAYER to the Worker RENTAL_FEE_PAYER.
@@ -25,11 +26,11 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/nuc/Documents/hackathons/accountable-equipment-leasing-concordium/concordium
-EnvironmentFile=/home/nuc/Documents/hackathons/accountable-equipment-leasing-concordium/concordium/.secrets/relay.env
+WorkingDirectory=%h/trusted-equipment-agent/concordium
+EnvironmentFile=%h/trusted-equipment-agent/concordium/.secrets/relay.env
 Environment=PYTHONUNBUFFERED=1
 PassEnvironment=DISPLAY XAUTHORITY
-ExecStart=/home/nuc/Documents/secure-leasing/.s6-local/v1-agents/envs/customer-prc-venv-20261114/bin/python py/lab_relay.py --controller-mode visual --robot cell-1
+ExecStart=%h/venvs/equipment-prc/bin/python py/lab_relay.py --controller-mode visual --robot cell-1
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=45

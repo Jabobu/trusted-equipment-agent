@@ -14,7 +14,7 @@
 
 /*
  * secp256r1 curve order n and half-order n/2 (big-endian, 32 bytes).
- * Noir's ecdsa_secp256r1::verify_signature requires s <= n/2 (low-s,
+ * The receipt wire format requires s <= n/2 (low-s,
  * BIP-62 style).  TEE_AsymmetricSignDigest does NOT guarantee this,
  * so we normalize after every sign: if s > n/2, replace s with n - s.
  */
@@ -57,7 +57,7 @@ static int bn_is_zero_32(const uint8_t a[32])
 /*
  * The rest of the protocol treats P-256 signatures as canonical raw r||s:
  * 1 <= r < n and 1 <= s <= n/2. Rejecting non-canonical client inputs here
- * prevents the TA from advancing a receipt chain that Noir/Python later reject.
+ * prevents the TA from advancing a receipt chain that receipt verifiers later reject.
  */
 static int signature_is_low_s(const uint8_t sig[MFG_SIG_SIZE])
 {

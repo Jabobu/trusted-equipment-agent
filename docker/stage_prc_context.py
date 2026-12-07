@@ -2,7 +2,7 @@
 """Stage, or verify, the offline build context of the ARM64 PRC coordinator image.
 
 Stage a new context directory (never overwritten), then build it with the
-network disabled (see docs/REPRODUCE.md):
+network disabled (see device-setup/README.md):
 
     python3 docker/stage_prc_context.py --scene /path/to/prc-scene --output /path/to/new-context
     python3 docker/stage_prc_context.py --scene ... --output ... --offline \\

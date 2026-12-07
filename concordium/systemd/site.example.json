@@ -1,0 +1,26 @@
+{
+  "workstation": {
+    "root": "/srv/equipment/workstation"
+  },
+  "controller": {
+    "scene_checkout": "/srv/equipment/controller-scene",
+    "isaac_python": "/opt/isaac-sim/python.sh",
+    "prc_ros_prefix": "/opt/prc_ros/prc_interfaces",
+    "python_path": "/opt/prc-python",
+    "policy_fingerprint": "<commissioned-policy-sha256>"
+  },
+  "ros_link": {
+    "ros_domain_id": 42
+  },
+  "jetson": {
+    "ssh_host": "lease-cell",
+    "ssh_user": "equipment",
+    "root": "/srv/equipment/cell",
+    "release_dir": "/srv/equipment/releases/<commissioned-release>",
+    "docker_socket": "/run/lease-scoped-docker/docker.sock",
+    "coordinator": {
+      "image_id": "sha256:<commissioned-image-id>",
+      "libteec": "/usr/lib/aarch64-linux-gnu/libteec.so.2"
+    }
+  }
+}

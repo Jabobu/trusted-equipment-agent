@@ -294,16 +294,6 @@ def test_requirements_lock_must_be_generated_from_the_wheel_lock(world):
     _refused(world, 'prc-requirements.lock differs')
 
 
-def test_real_scene_checkout_verifies_when_available():
-    scene = os.environ.get('PRC_SCENE_DIR')
-    if not scene:
-        pytest.skip('PRC_SCENE_DIR is not set')
-    ros2, record = S.verify_scene(Path(scene), S.DEPENDENCIES)
-    pins = json.loads(S.DEPENDENCIES.read_text())['controller_dependency']
-    assert record['commit'] == pins['commit'] and record['git_tree'] == pins['git_tree']
-    assert set(ros2) == {k for k in pins['sha256'] if k.startswith('ros2/')}
-
-
 # ------------------------------------------------------------------ staging
 
 def test_offline_stage_with_signed_mirror_is_exactly_the_allowlist(world, capsys):

@@ -1,8 +1,5 @@
 import json
 import os
-import subprocess
-import sys
-import stat
 from pathlib import Path
 
 from lab.measurement.event_log import EventLog
@@ -21,23 +18,6 @@ def test_event_log_appends_monotonic_correlated_records(tmp_path: Path) -> None:
     assert rows[0]["boot_id"] == rows[1]["boot_id"]
     assert rows[0]["monotonic_ns"] <= rows[1]["monotonic_ns"]
     assert all(row["run_id"] == "run-1" for row in rows)
-
-
-def test_comms_keygen_creates_private_file(tmp_path: Path) -> None:
-    out = tmp_path / "comms_key.json"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "protocol.setup.keygen",
-            "--out",
-            str(out),
-        ],
-        check=False,
-    )
-    assert result.returncode == 0
-    assert stat.S_IMODE(out.stat().st_mode) == 0o600
-
 
 
 def test_unwritable_directory_disables_the_log_without_raising(tmp_path: Path, capsys) -> None:

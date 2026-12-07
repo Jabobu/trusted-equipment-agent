@@ -1,23 +1,19 @@
-# First-time device setup
+# Jetson and controller setup
 
-This guide covers preparing a blank NVIDIA Jetson Orin Nano board before installing a V1 release ([`docs/INSTALL.md`](../docs/INSTALL.md)). First-time device setup is a one-time hardware and secure-environment prerequisite; it is kept separate from release installation and normal lease operation.
-
-**Blank board or commissioned board?** Sections 2–6 (custom OP-TEE core and slot-A flash, TA builds, key and state commissioning, production TA, admission) run **once**, on a blank board. A board that has completed them, such as the V1 acceptance device, keeps its installed signed production TA, OP-TEE core and boot chain: a fresh V1 installation on it re-flashes nothing, rebuilds no TA and repeats no commissioning step. For such a board check only the commissioned-board prerequisites in [§1.2](#12-already-commissioned-board) and the readiness checklist in [§7](#7-pre-install-readiness-checklist), then continue with [`docs/INSTALL.md`](../docs/INSTALL.md).
-
-> **Security note.** V1 is a research prototype. On an unfused Jetson Orin Nano development kit, OP-TEE signs TAs with its development key and stores private objects on REE-backed encrypted storage (`CFG_REE_FS=y`, no eMMC RPMB). See [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) for the resulting trust boundaries and production requirements.
+The free judge checks run on a host with the public files. Dispatch requires a separately commissioned Jetson Orin Nano, signed production TA, protected controller keys, site policy, commissioned manifest and a ROS 2 Jazzy link to the Isaac workstation. The deployment uses the Jetson’s installed release. [Judge instructions](../docs/SUBMISSION.md) · [Site inputs](../concordium/systemd/site.example.json)
 
 ## 1. Prerequisites
 
 ### 1.1 Blank board (initial commissioning)
 
-- **Hardware:** NVIDIA Jetson Orin Nano developer kit with direct Ethernet link to the workstation (see [`docs/NETWORK.md`](../docs/NETWORK.md)) and USB-C or SSH management access.
+- **Hardware:** NVIDIA Jetson Orin Nano developer kit with direct Ethernet link to the workstation and USB-C or SSH management access.
 - **Board software:** Jetson Linux R36.5 (L4T) with `optee` sources matching upstream revision `0eced3cd13e02d49a8025ba51645d5fe93452219` (see [`runtime/cell/tee/pta/atomic_attestation_optee/README.md`](../runtime/cell/tee/pta/atomic_attestation_optee/README.md) for required pristine file hashes).
-- **Cross-toolchain:** NVIDIA's hosted AArch64 cross-compiler `aarch64--glibc--stable-2022.08-1`, "(Buildroot 2022.08) 11.3.0", pinned by SHA-256 in [REPRODUCE §8](../docs/REPRODUCE.md#8-jetson-linux-op-tee-and-arm64-helper-builds), and the matching OP-TEE `export-ta_arm64` development kit (`TA_DEV_KIT_DIR`).
+- **Cross-toolchain:** NVIDIA's hosted AArch64 cross-compiler `aarch64--glibc--stable-2022.08-1`, "(Buildroot 2022.08) 11.3.0", pinned by SHA-256 in the [flash guide](flash/README.md), and the matching OP-TEE `export-ta_arm64` development kit (`TA_DEV_KIT_DIR`).
 - **OP-TEE client headers/libs:** `libteec` (`OPTEE_CLIENT_EXPORT`) on the target or cross-sysroot for building the host helpers (`tee_helper`, `prc_lease_helper`, and maintenance-only `prc_commission_helper`).
 - **Pinned scene checkout:** Clean checkout of `protected-robot-controller-sim` at the commit pinned in [`integration/prc/dependencies.json`](../integration/prc/dependencies.json).
 - **Flashing host:** the Jetson Linux R36.5 BSP (`Linux_for_Tegra/`) and NVIDIA's OP-TEE public sources for the same release, a USB-C connection and recovery-mode access ([`flash/README.md`](flash/README.md)).
 
-Acquisition routes, versions and integrity checks for each of these are listed in [`docs/REPRODUCE.md`](../docs/REPRODUCE.md#1-pinned-dependencies-and-acquisition-routes).
+The flash guide lists the firmware and toolchain digests. The ARM64 and workstation inputs are listed below.
 
 ### 1.2 Already-commissioned board
 
@@ -32,7 +28,7 @@ Do **not** re-flash, rebuild or reinstall the TA, and do not re-run commissionin
 - the admission certificate, the private registration witness and the controller's commissioned `authority.der` / `evidence.der` are present in their restricted directories;
 - the scoped Docker daemon runs from root-controlled paths ([§3](#3-host-boot-configuration)).
 
-Any change to the TA, the OP-TEE core or the equipment policy turns the board back into a commissioning case ([`docs/INSTALL.md`](../docs/INSTALL.md#changing-the-ta-or-release)).
+Any change to the TA, the OP-TEE core or the equipment policy turns the board back into a commissioning case.
 
 ## 2. Custom OP-TEE core with the atomic attestation PTA
 
@@ -95,9 +91,9 @@ stat -c '%U:%G %a %n' /run/lease-scoped-docker/docker.sock   # root:<cell group>
 
 Standalone validation without the unit's `--userland-proxy=false` flag can fail while looking for `docker-proxy` on `PATH`.
 
-The static Docker binaries come from the route in [`docs/REPRODUCE.md`](../docs/REPRODUCE.md#1-pinned-dependencies-and-acquisition-routes). The site's `jetson.docker_socket` is then `/run/lease-scoped-docker/docker.sock`.
+Acquire [Docker 29.1.3 for AArch64](https://download.docker.com/linux/static/stable/aarch64/docker-29.1.3.tgz). The reviewed extracted Docker CLI SHA-256 is `cc53d3b464e1dc784eeea00608a6efb8a4bf98b7d849fc35305a93842ff05fff`. The site's `jetson.docker_socket` is then `/run/lease-scoped-docker/docker.sock`.
 
-Configure the dedicated direct-Ethernet link on both machines to autoconnect with static link-only addresses and no default route (see [`docs/NETWORK.md`](../docs/NETWORK.md)). Do not auto-start the provider manager or the Aztec chain at boot; operators control them explicitly via `lease-acceptance`.
+Configure the dedicated direct-Ethernet link on both machines to autoconnect with static link-only addresses and no default route. Use site-specific Fast DDS profiles on that link.
 
 ## 4. Build the TA profiles and host helpers
 
@@ -130,7 +126,7 @@ All three builds are path-neutral via `-ffile-prefix-map` in [`runtime/cell/tee/
    /path/to/aarch64-buildroot-linux-gnu-gcc -Wall \
      -I/path/to/optee_client_export/include -L/path/to/optee_client_export/lib \
      -o /path/to/host-out/production-negative-probe \
-     runtime/cell/installer/device_authority/production-negative-probe.c -lteec
+     device-setup/production-negative-probe.c -lteec
    ```
 
    Pass `O` as an **absolute** path and request the helper by that path: the Makefile's explicit rule is `$(O_ABS)/tee_helper`. A bare `tee_helper` target falls through to make's implicit rule, which compiles inside the source directory without `-lteec`. Check before building that the link step names your output directory and `-lteec`:
@@ -168,56 +164,42 @@ Perform commissioning locally with no provider services running and no open `/de
    - Verify `prc_commission_helper identity` matches `$STAGE/state/identity.xy`, then run `prc_commission_helper create "$STAGE/state/create.out"` once.
 4. **Install the production TA:**
    - Build and sign the production TA (`PRC_POLICY_DIR=/path/to/reviewed-policy`, neither commission flag set).
-   - Pack a flat, uncompressed tar archive containing `production.ta` followed by `tee_helper` (no `./` prefix):
+   - Install the reviewed signed production image under the site’s maintenance procedure. The [signed TA installer](../scripts/admission/install_signed_ta_transaction.py) records the activation transaction. After reboot, use the [production probe](production-negative-probe.c) with the commissioned receipt public key. Check that the identity matches and commissioning commands are refused.
+   - Retain the measured signed TA, boot measurements, policy fingerprint, public identities and network profile in a private commissioned deployment record.
 
-     ```sh
-     tar -C /path/to/staged-bins -cf /path/to/ta-bundle.tar production.ta tee_helper
-     ```
+## Controller workstation
 
-   - Prepare a reviewed parameter JSON file naming `stage_dir`, `hostname`, `boot_id`, `transaction_id`, and all required SHA-256 digests, and render the boot-bound one-shot installer with [`runtime/cell/installer/device_authority/generate-install-ta.py`](../runtime/cell/installer/device_authority/INSTALL_TA_GENERATION.md).
-   - Run the reviewed installer as root (`sudo /path/to/install-ta.sh < /path/to/ta-bundle.tar`), reboot, and confirm with `production-negative-probe /path/to/receipt-pubkey.xy` (the second 64 bytes of `$STAGE/state/identity.xy`) that the receipt identity matches, commissioning commands return `TEE_ERROR_NOT_SUPPORTED`, and concurrent sessions return `TEE_ERROR_BUSY`.
+Download Isaac Sim **6.0.0** for Linux x86-64 from the [NVIDIA download page](https://docs.isaacsim.omniverse.nvidia.com/6.0.0/installation/download.html). Check NVIDIA's published MD5 (`40ec5248271a0c2e7bc03f1ae725ca4c`) and verify the Linux x86-64 archive SHA-256 (`ec89264fc3251f385130cb60cd3d3f356f5e4f7454f3adecdfe1ee958e14d56b`). Record the SHA-256 in the build receipt. Follow [NVIDIA's workstation installation](https://docs.isaacsim.omniverse.nvidia.com/6.0.0/installation/install_workstation.html) on a supported NVIDIA GPU workstation. Obtain Omniverse Kit, models and textures under the applicable NVIDIA Additional Software and Materials License. Review NVIDIA's terms for redistribution and third-party service use before distributing those components. [Isaac Sim license terms](https://docs.isaacsim.omniverse.nvidia.com/6.0.0/common/license-faq.html)
 
-## 6. Offline admission ceremony and DeviceRegistry registration
+Use the verified scene checkout's `docs/ROS2_RUNBOOK.md`, section “Existing Isaac Sim installation”. Install the scene's `docker/requirements.lock` with `--require-hashes` into a new dependency directory using Isaac's `python.sh` (CPython 3.12). Fetch the scene model with `tools/fetch_scene_model.py` and verify it against the pinned `artifacts/model_manifest.json`. Build the pinned `ros2/prc_interfaces` IDL into a new workspace with `tools/build_ros2_native.sh`, using ROS 2 Jazzy and `colcon` from the signed ROS packages or the runbook's commit-checked, Pixi-locked NVIDIA Jazzy workspace. Record the resolved ROS and Python versions.
 
-Once the production TA is booted and verified, derive the exact measurements from the **installed signed TA file** (TA signatures are randomized per build) and run the offline admission ceremony on the authority workstation:
+Use the pinned scene at `def2dfcffed402d544969be35442a4e795e08523`. The visual server needs Pillow in the Isaac environment and X11, XRes, XComposite, xprop and GStreamer on the workstation. Configure `controller.isaac_python` and `controller.prc_ros_prefix` at their installed paths. The workstation reads `keys/robot/authority.der`, `keys/robot/evidence.pem` and the site’s public deployment, runtime, policy and DDS files. [Relay site example](../concordium/systemd/site.example.json)
 
-1. **Create an enrollment challenge and capture platform attestation on the Jetson:**
-   - [`scripts/admission/create_enrollment_challenge.sh`](../scripts/admission/create_enrollment_challenge.sh)
-   - [`scripts/admission/capture_enrollment.sh`](../scripts/admission/capture_enrollment.sh)
-2. **Derive the measurement policy and preflight:**
-   - [`scripts/admission/derive_enrollment_policy.py`](../scripts/admission/derive_enrollment_policy.py)
-   - [`scripts/admission/preflight_admission.sh`](../scripts/admission/preflight_admission.sh)
-3. **Run the offline admission authority ceremony** (see [`aztec/apps/admission_authority/offline_provision.ts`](../aztec/apps/admission_authority/offline_provision.ts)) into an owner-only (`0700`) directory outside the repository:
+## ARM64 coordinator image
 
-   ```sh
-   cd aztec
-   scripts/run_tsx_aztec_runtime.sh apps/admission_authority/offline_provision.ts \
-     --mode production \
-     --challenge-request /path/to/challenge.json \
-     --attestation-capture /path/to/capture.json \
-     --measurement-policy /path/to/policy.json \
-     --policy-provenance /path/to/provenance.json \
-     --output-root /path/to/owner-only-ceremony-out \
-     --expect-challenge-sha256 CHALLENGE_SHA256 \
-     --expect-capture-sha256 CAPTURE_SHA256 \
-     --expect-policy-sha256 POLICY_SHA256 \
-     --expect-provenance-sha256 PROVENANCE_SHA256 \
-     --expect-evidence-sha256 EVIDENCE_SHA256 \
-     --expect-receipt-key-sha256 RECEIPT_PUBLIC_KEY_SHA256
-   ```
+On an isolated Linux ARM64 builder, use the site's scoped Docker daemon from the [device setup guide](#3-host-boot-configuration). Acquire the base image before building. Check the OCI index in [the APT lock](../docker/arm64-apt.lock.json) and its selected `linux/arm64/v8` manifest, `sha256:1db94fb5490d0a9c5485e27624c9cf26206c6ff4b26136291628ce8de14f7a6c`.
 
-   Retain the private ceremony outputs offline. Transfer only the private registration witness (mode `0600` in an owner-only `0700` directory) to the Jetson, and keep the public device certificate for registration.
+```sh
+export DOCKER_HOST=unix:///run/lease-scoped-docker/docker.sock
+ROS_BASE='ros:jazzy-ros-base@sha256:8eed0a4669bbf43ee331878a4c39bd8ebddea8e3312a58b4fae8edb14526b617'
+docker manifest inspect "$ROS_BASE"  # check the linux/arm64/v8 child digest
+docker pull --platform linux/arm64 "$ROS_BASE"
+docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ROS_BASE"
+```
 
-4. **Deploy the `DeviceRegistry` and register the cell** using [`aztec/apps/cell/cell_live_registration.sh`](../aztec/apps/cell/cell_live_registration.sh) from the installed release's `aztec/` directory (see [`docs/INSTALL.md`](../docs/INSTALL.md) for the exact release registration step).
+Install the Ubuntu archive keyring through a trusted Ubuntu package source. The [context stager](../docker/stage_prc_context.py) checks signed `InRelease` files from the [Noble snapshot 20261106T100000Z](https://snapshot.ubuntu.com/ubuntu/20261106T100000Z/) with `gpgv`, requiring archive signer `F6ECB3762474EDA9D21B7022871920D1991BC93C`. It checks the signed size and SHA-256 of the ARM64 `Packages.xz` indexes for `main` and `universe` in `noble`, `noble-updates`, `noble-security` and `noble-backports`. It matches the indexes and the APT lock to four `.deb` files (`python3-pip-whl`, `python3-setuptools-whl`, `python3.12-venv`, `python3-venv`) and checks the filenames, sizes and SHA-256 of all twelve PyPI wheels in [the wheel lock](../docker/arm64-wheels.lock.json). ROS and the inherited system dependencies come from the pinned base.
 
-## 7. Pre-install readiness checklist
+```sh
+PRC_CONTEXT=/absolute/new-prc-build-context
+python3 docker/stage_prc_context.py --scene "$PRC_SCENE_DIR" --output "$PRC_CONTEXT"
+python3 docker/stage_prc_context.py --verify-context "$PRC_CONTEXT"
+docker build --network=none --pull=false --platform linux/arm64 \
+  -f "$PRC_CONTEXT/PRC.Dockerfile" -t prc-coordinator:local "$PRC_CONTEXT"
+docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' prc-coordinator:local
+```
 
-Before proceeding to [`docs/INSTALL.md`](../docs/INSTALL.md), confirm every item below:
+To stage from previously acquired files on a disconnected builder, use `--offline --debs-dir DIR --wheels-dir DIR --apt-mirror DIR` with the same `--scene` and a new `--output`. The mirror must contain the snapshot's original `dists/<suite>/InRelease` and `<component>/binary-arm64/Packages.xz` paths under each suite. If needed, pass `--keyring PATH` for the trusted Ubuntu archive keyring. The build receives only the recipe, verified packages, pinned scene IDL and context manifest. Keep the context outside both checkouts.
 
-- [ ] Jetson boots on slot A (`nvbootctrl get-current-slot` prints `0`) with the custom OP-TEE core and `tee-supplicant` running.
-- [ ] `/dev/tee0` grants `rw` ACL to the cell service user while preserving `0600` root ownership.
-- [ ] The scoped Docker daemon runs from root-controlled paths on its group-scoped socket (`root:<cell group> 0660`) with the pinned Aztec image and the site-built PRC coordinator image (`jetson.coordinator.image_id`, [`docs/REPRODUCE.md`](../docs/REPRODUCE.md#6-arm64-coordinator-image-offline-locked-build)) loaded.
-- [ ] The signed production TA (`877663a7-e7d8-4e3d-82f9-0c1b078f3075.ta`) is installed, passes `production-negative-probe`, and has no commissioning or retired TAs present in `/usr/lib/optee_armtz/`.
-- [ ] The controller is configured with the commissioned command public key (`authority.der`) and rejects commands signed by any other key without actuation.
-- [ ] Direct Ethernet addresses and pinned Fast DDS profiles are verified on both machines ([`docs/NETWORK.md`](../docs/NETWORK.md)).
-- [ ] The cell's Aztec wallet, Barretenberg CRS (including Grumpkin), TLS credentials, comms keypair, and public admission certificate / private witness are provisioned in restricted directories (`0700`/`0600`).
+The [Dockerfile](../docker/PRC.Dockerfile) installs local packages, builds `prc_interfaces` and finishes with `PRC_IMAGE_CONTENTS_OK`. Its verifier checks the installed package versions, dependency closure, `pip check`, and the actual ROS and COSE imports. The locked `certvalidator 0.11.1` and `oscrypto 1.3.0` satisfy PyCOSE's declared dependencies. PRC does not use either package. On Noble, importing `certvalidator` triggers oscrypto's version-regex limit with OpenSSL 3.0.13 `libcrypto.so.3`, so the verifier checks the module's location without executing it.
+
+Record the context digest, recipe and lock digests, base index and platform manifest, build log, and observed local image ID and platform in the private build receipt. Pin the inspected ID and `linux/arm64` in `jetson.coordinator.image_id` and `jetson.coordinator.image_platform`. Repeat those observations for independent builds.

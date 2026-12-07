@@ -8,7 +8,7 @@ The timeline below is a 2m 45s live walkthrough. It includes two optional checks
 
 ## Pre-Flight Checklist (Before Pressing Record)
 
-1. Confirm Jetson Orin Nano is reachable (`ssh jetson@192.168.55.1 true`) and TA is `idle`.
+1. Confirm Jetson Orin Nano is reachable (`ssh lease-cell true` using the configured SSH alias) and TA is `idle`.
 2. Confirm the configured visual lab relay on the NUC has opened the Isaac Sim window and uploaded the initial **Checked frame**. [Relay setup](README.md#outbound-lab-relay--visual-preview)
 3. Arrange screen layout:
    - **Left:** Standalone Isaac Sim 6.0 viewport (`Viewport`, 1200×900)

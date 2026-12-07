@@ -7,15 +7,5 @@
 /data/step1-20261202-214853/*
 !/data/step1-20261202-214853/report.json
 
-# Private runtime files, including copies outside the default runtime directories.
-.secrets/
-.env*
 !/.env.example
-*.export
-relay.token
-relay.env
-/data/facilitator/
-.secrets/*
 !/facilitator/.env.example
-facilitator.env
-cloudflared.env

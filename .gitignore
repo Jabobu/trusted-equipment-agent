@@ -11,7 +11,6 @@ build/
 dist/
 target/
 artifacts/
-codegenCache.json
 *.o
 *.so
 *.cmd
@@ -33,23 +32,12 @@ context-manifest.json
 # Local run output and private state
 results/
 *.log
-aztec/distributed_signoff/
-aztec/pxe_data_*/
-aztec/wallet_data_*/
-aztec/data/*.json
-aztec/data/*.hex
 *private_state.json
 *comms_key.json
-server.key
 server.crt
-*.private.key
-*.secret.key
-*.private.pem
-*.secret.pem
 *.p12
 *.pfx
 availability.json
-pxe_queue.jsonl
 coordinator_runtime/
 # Runtime receipt stores; protocol/receipts contains required source.
 receipts/
@@ -71,12 +59,22 @@ TRASH/
 # Local skills and environment configuration.
 skills/
 SKILL.md
-.env
-.env.*
+
+# Secrets and local state at any working directory.
+.env*
+*.env
+*.env.*
 !.env.example
-
-# Concordium hackathon runtime state and exported wallets
-concordium/.secrets/
-concordium/data/
+.secrets/
+.dev.vars*
+.wrangler/
+*.sqlite*
+*.db*
+*.token
 *.export
-
+*.key
+*.pem
+buyer-anchors.json
+buyer-opening.json
+opening-package.json
+/data/

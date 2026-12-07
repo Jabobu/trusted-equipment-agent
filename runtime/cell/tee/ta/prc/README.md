@@ -36,5 +36,5 @@ Host-side synthetic checks are `tests/run_host_tests.sh` (CBOR, state, key,
 policy-state rejection, policy-bound build checks) and
 `tests/run_lease_dispatch.sh` (the real dispatcher against a GP API
 emulator, and the setup of a blank device through the key-commission,
-state-commission and production images); see [LEASE_BUILD.md](LEASE_BUILD.md). They use mocked storage and do
+state-commission and production images); see [LEASE_BUILD.md](LEASE_BUILD.md). Set `OPENSSL_INCLUDE_DIR` or install the OpenSSL development headers with pkg-config metadata for the dispatcher emulator. These tests use mocked storage and do
 not prove real OP-TEE behavior.

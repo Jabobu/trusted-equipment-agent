@@ -1,7 +1,0 @@
-[package]
-name = "receipt_base_cosig_receipt_only"
-type = "bin"
-authors = [""]
-
-[dependencies]
-receipt_lib = { path = "../receipt_lib" }

@@ -20,6 +20,15 @@ class DependencyTests(unittest.TestCase):
         if SOURCE is None:
             raise RuntimeError('PRC_SCENE_DIR is required')
 
+    def test_context_stager_verifies_pinned_ros_interfaces(self):
+        from docker.stage_prc_context import verify_scene
+
+        interfaces, revision = verify_scene(SOURCE, TEST_MANIFEST)
+        pins = json.loads(TEST_MANIFEST.read_bytes())['controller_dependency']
+        self.assertEqual(revision['commit'], pins['commit'])
+        self.assertEqual(revision['git_tree'], pins['git_tree'])
+        self.assertEqual(set(interfaces), {path for path in pins['sha256'] if path.startswith('ros2/')})
+
     def test_compatibility_must_be_explicitly_approved_before_scene_import(self):
         with tempfile.TemporaryDirectory(prefix='prc-compatibility-test-') as temporary:
             directory = Path(temporary)

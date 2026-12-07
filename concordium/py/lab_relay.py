@@ -740,7 +740,7 @@ def recovery_db(folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--site", default=os.getenv("LEASE_ACCEPTANCE_SITE", "/home/nuc/secure-leasing-workstation/config/site.json"))
+    parser.add_argument("--site", default=os.getenv("LEASE_ACCEPTANCE_SITE", Path.home() / "secure-leasing-workstation/config/site.json"))
     parser.add_argument("--robot", default="cell-1")
     modes = ("visual", "headless-snapshots", "headless")
     parser.add_argument("--controller-mode", choices=modes, default=os.getenv("CONTROLLER_MODE",

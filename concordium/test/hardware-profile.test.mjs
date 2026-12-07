@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { deriveProfile, endorsedCard, profileFile, reportFile } from '../src/hardware-profile.mjs';
 import { AGENT_CARD_TEXT, HARDWARE_PROFILE, HARDWARE_PROFILE_SHA256, INITIAL_REPORTS } from '../worker/src/assets.mjs';
@@ -11,6 +12,11 @@ const evidence = report.platform_attestation_evidence_hex;
 const pin = JSON.parse(readFileSync(profileFile));
 
 test('public inputs reproduce the live report, commissioned hardware profile, exact card bytes and compiled pins', async () => {
+  const fileHash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+  assert.equal(fileHash(new URL('../data/agent-card.json', import.meta.url)),
+    '99c9f1410343c023a8666db819e77762e3407f6ab0f4a9b1c4a95332cb40bb8f');
+  assert.equal(fileHash(profileFile), '1b0a4e0ce54e33e331205cef95ae7bbd67c4fa7995039274da964bb316b48c73');
+  assert.equal(await hardwareProfileHash(pin), 'f09a402cd545af45cd200a0f9e538e9989ab65c9635725f52ea390ea53de924c');
   const ref = pin.commissioning_reference;
   const commissioning = { ta_uuid: '877663a7-e7d8-4e3d-82f9-0c1b078f3075', ta_binary_sha256: ref.ta_binary_sha256,
     receipt_issuer_certification: ref };
@@ -109,12 +115,18 @@ test('the public data exceptions keep relay credentials and runtime files ignore
   await mkdir(join(cwd, 'concordium'));
   await copyFile(new URL('../../.gitignore', import.meta.url), join(cwd, '.gitignore'));
   await copyFile(new URL('../.gitignore', import.meta.url), join(cwd, 'concordium/.gitignore'));
-  const ignored = path => git(['check-ignore', '-q', '--no-index', 'concordium/' + path]);
-  for (const prefix of ['', 'worker/', 'data/step1-20261202-214853/']) {
-    for (const path of ['.secrets/wallet', '.env', '.env.local', '.environment', 'buyer.export', 'relay.token', 'relay.env'])
-      assert.equal(ignored(prefix + path), 0, prefix + path);
+  const ignored = path => git(['check-ignore', '-q', '--no-index', path]);
+  for (const prefix of ['', 'concordium/', 'concordium/worker/', 'concordium/data/step1-20261202-214853/']) {
+    for (const name of ['.secrets/wallet', '.env', '.env.local', '.environment', '.dev.vars.local', 'buyer.export',
+      'relay.token', 'relay.env', 'buyer.env.backup', 'evidence.pem', 'signing.key', '.wrangler/tmp/state',
+      'commands.sqlite', 'commands.sqlite-wal', 'commands.sqlite-shm', 'commands.sqlite-journal', 'sponsor.db-wal'])
+      assert.equal(ignored(prefix + name), 0, prefix + name);
   }
-  for (const path of ['data/agent-card.json', 'data/hardware-profile.cell-1.json', 'data/step1-20261202-214853/report.json'])
+  for (const path of ['concordium/.env.example', 'concordium/facilitator/.env.example',
+    'concordium/data/agent-card.json', 'concordium/data/hardware-profile.cell-1.json',
+    'concordium/data/step1-20261202-214853/report.json', 'protocol/receipts/client_protocol.py'])
     assert.equal(ignored(path), 1, path);
-  assert.equal(ignored('data/sessions/local.json'), 0);
+  for (const path of ['data/sessions/local.json', 'data/agent-card.json', 'concordium/data/sessions/local.json',
+    'concordium/data/step1-20261202-214853/controller.json', 'concordium/data/other/report.json'])
+    assert.equal(ignored(path), 0, path);
 });

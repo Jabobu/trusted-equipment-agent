@@ -93,4 +93,4 @@ The Worker serves the browser checkout code. It checks the exact card bytes agai
 | `self_consistent_only` | Archived evidence checked without independent opening anchors |
 
 - **Session lifecycle:** Unpaid reservations expire after 2 minutes (cooldown after repeated unpaid holds). Idle paid sessions auto-close after 10 minutes waiting for buyer input.
-- **Scope boundary:** In this testnet deployment, Cloudflare `RobotBookingDO` enforces single-writer session booking; it does not replace the upstream V1 Aztec escrow/challenge dispute channel.
+- **Booking and payment.** The robot’s `RobotBookingDO` grants exclusive access. The rental sponsor pays the network fee. Receipt-based escrow and dispute resolution are production gates. The card separately advertises paid access to archived execution reports.

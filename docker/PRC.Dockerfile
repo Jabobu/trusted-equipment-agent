@@ -1,6 +1,6 @@
 # PRC coordinator image (linux/arm64), built offline from locked inputs.
 # Build ONLY from a context staged and verified by docker/stage_prc_context.py, with the
-# pinned base already loaded and the network disabled (docs/REPRODUCE.md):
+# pinned base already loaded and the network disabled (device-setup/README.md):
 #   docker build --network=none --pull=false --platform linux/arm64 -f PRC.Dockerfile -t prc-coordinator:local CONTEXT
 # No step fetches anything: no apt-get update, no package index, no PyPI.
 FROM ros:jazzy-ros-base@sha256:8eed0a4669bbf43ee331878a4c39bd8ebddea8e3312a58b4fae8edb14526b617

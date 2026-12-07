@@ -220,7 +220,7 @@ def sha256(data: bytes) -> bytes:
 
 
 def bytes32_to_field(data: bytes) -> int:
-    """BN254 reduction of a 32-byte digest, matching Noir/Fr.fromBufferReduce."""
+    """Reduce the big-endian digest modulo the BN254 scalar field order."""
     if len(data) != FIELD32_SIZE:
         raise ValueError(f"bytes32_to_field input must be 32 bytes, got {len(data)}")
     return int.from_bytes(data, "big") % BN254_FIELD_MODULUS
@@ -358,7 +358,7 @@ def verify_client_cosig_v2(receipt: ReceiptV2, client_pubkey: bytes) -> bool:
 
 
 def normalize_low_s(signature: bytes) -> bytes:
-    """Normalize raw P-256 r||s signatures for Noir-compatible verification."""
+    """Encode raw P-256 r||s with low S by choosing the smaller of s and n - s."""
     if len(signature) != SIG_SIZE:
         raise ValueError(f"signature must be {SIG_SIZE} bytes, got {len(signature)}")
     r = int.from_bytes(signature[:32], "big")

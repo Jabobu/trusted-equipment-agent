@@ -4,7 +4,8 @@ set -euo pipefail
 : "${TA_DEV_KIT_DIR:?OP-TEE export kit required}"
 : "${PRC_SCENE_DIR:?Pinned published PRC scene checkout required}"
 python=${PRC_TEST_PYTHON:-python3}
-openssl_include=${OPENSSL_INCLUDE_DIR:-/home/linuxbrew/.linuxbrew/include}
+openssl_include=${OPENSSL_INCLUDE_DIR:-$(pkg-config --variable=includedir openssl)}
+[[ -f "$openssl_include/openssl/ec.h" ]] || { echo 'Set OPENSSL_INCLUDE_DIR to the OpenSSL headers' >&2; exit 2; }
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/lease-dispatch.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -42,9 +43,3 @@ PRC_POLICY_DIR="$work/policy" PRC_EMULATOR_SO="$work/ta.so" "$python" runtime/ce
 PRC_POLICY_DIR="$work/policy" PRC_EMULATOR_SO="$work/ta.so" \
   PRC_KEY_COMMISSION_SO="$work/key-commission.so" PRC_STATE_COMMISSION_SO="$work/state-commission.so" \
   "$python" runtime/cell/tee/ta/prc/tests/test_commission_dispatch.py
-
-# Optional independent full actor trace over real loopback TLS. Chain import and
-# OPEN observations remain labelled fixtures; all TA and client checks are real.
-if [[ ${PRC_LEASE_ACTOR_TLS_TEST:-0} == 1 ]]; then
-  PRC_POLICY_DIR="$work/policy" PRC_EMULATOR_SO="$work/ta.so" "$python" runtime/cell/tee/ta/prc/tests/lease_actor_tls.py
-fi

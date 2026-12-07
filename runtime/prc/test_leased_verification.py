@@ -1,7 +1,7 @@
 """Validly signed malformed-report and binding vectors at the customer's v3 check.
 
 verify_leased_pair is what the customer runs on every dispatched operation
-(runtime/client/prc_work.py). The scene import guard allows one scene import per
+(concordium/py/step1_proof_of_life.py). The scene import guard allows one scene import per
 interpreter, so the vectors run in a fresh child process.
 """
 from hashlib import sha256

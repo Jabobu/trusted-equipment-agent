@@ -1,14 +1,15 @@
-# Concordium Trusted Agents Integration Spec
+# Concordium rental and execution report services
 
-## 1. Scope and Design Rules
+The deployed rental grants a buyer exclusive use of `cell-1`. The Worker’s Durable Object owns the booking. A fresh Jetson attestation binds a receipt key and hardware measurements to the buyer’s challenge before payment. The private rental sponsor pays the fee. After finality the visual Isaac controller executes the scoped moves and the relay co-signs them with an ephemeral key. The v2 quote binds the hardware evidence and the lease terms. [Rental protocol and memo encoding](SESSION_SPEC.md)
 
-This package adds a **Concordium Trusted Agents** layer alongside the standing V1 accountable equipment leasing stack (`aztec/`, `runtime/cell/`, `runtime/client/`, `protocol/`).
+## 1. Separately supported report purchase
 
-- **Do not break or remove V1.** Existing V1 files stay untouched; the Jetson OP-TEE TA, coordinator, customer runtime, and Aztec channel remain runnable.
+The Agent Card also advertises an archived execution report purchase. The buyer pays for a specific report version and can independently check the included signatures. Receipt-based escrow and execution disputes remain production work.
+
 - **Honest security boundaries:**
   - **Concordium CIS-8004 Agent Registry + Verified by Concordium badge (via MCP)** proves *who* operates the provider agent (on testnet: Concordium testnet identity), pins the SHA-256 hash of its Agent Card, and binds the authorized `agentWallet` payment recipient and service origin.
   - **Jetson evidence** links the 334-byte receipts to the receipt key in the opening attestation. Hardware provenance depends on buyer-held enrollment, opening challenge, expected measurements, customer key and signed PRC agreement. A provider can generate its own keys and claim a live source. The pilot Jetson uses development keys and REE-FS.
-  - **Concordium x402 (`exact`, sponsored V1 transactions)** settles a metered payment for the **Verifiable Execution Report Bundle** (buyer pays zero gas; facilitator sponsors fees). It does **not** replace V1's Aztec escrow/dispute channel.
+  - **Concordium x402 (`exact`, sponsored V1 transactions)** settles a metered payment for the **Verifiable Execution Report Bundle** (buyer pays zero gas; facilitator sponsors fees).
 - **Fail-closed trust gate:** Before signing any x402 payment, the customer agent MUST verify the provider's CIS-8004 badge and Agent Card via Concordium's hosted MCP service and confirm that the 402 `payTo` address and endpoint origin match the registered agent. Any mismatch MUST refuse before signing.
 
 ## 2. Live Concordium Testnet Constants
@@ -22,13 +23,13 @@ This package adds a **Concordium Trusted Agents** layer alongside the standing V
     - `GET https://agent-registry-mcp.concordium.com/v1/verify-agent-card/{badge}`
     - `GET https://agent-registry-mcp.concordium.com/v1/get-badge-JSON/{badge}`
   - CIS-8004 contract on testnet: index `12802`, subindex `0`
-- Public x402 testnet facilitator: `https://ccd-facilitator.fizzl.eu`
+- Public report-purchase facilitator: `https://ccd-facilitator.fizzl.eu`
   - `GET /supported` -> `kinds[].extra.feePayer` (`4nkWEqH5534jL4LkSQAuL6zZdZugaU171DXqVvWB7uHbecuYS6`)
   - `POST /verify` -> `{ x402Version: 2, paymentPayload, paymentRequirements }`
   - `POST /settle` -> `{ x402Version: 2, paymentPayload, paymentRequirements }` -> `{ success, transaction, network, payer }`
 - Explorer URL format: `https://ccdexplorer.io/testnet/transaction/<txHash>`
 
-## 3. Modules to Implement (`concordium/`)
+## 3. Report service modules (`concordium/`)
 
 ### 3.1 `concordium/src/config.mjs`
 Central constants, env parsing, CAIP-2 helpers, CCDExplorer URL builders, safe validation of addresses and URLs.

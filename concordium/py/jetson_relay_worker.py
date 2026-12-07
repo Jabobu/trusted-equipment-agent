@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Aztec-free Jetson TA + ROS 2 JSON-line worker for Concordium demo sessions.
+"""Jetson TA + ROS 2 JSON-line worker for Concordium demo sessions.
 
-Runs inside the Jetson's pinned PRC container (which already carries ROS 2 Jazzy,
-prc_interfaces, /dev/tee0, libteec.so.2, tee_helper, prc_lease_helper, and the
-immutable V1 release tree). Reads one JSON command per line on stdin and writes
+Runs inside the Jetson's pinned PRC container with ROS 2 Jazzy and prc_interfaces.
+The workstation mounts /dev/tee0, libteec.so.2 and the remote release
+containing tee_helper and prc_lease_helper. Reads one JSON command per line on stdin and writes
 one JSON response per line on stdout. Never prints logs to stdout.
 """
 from __future__ import annotations

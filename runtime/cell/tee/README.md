@@ -12,7 +12,7 @@ and the state of the current lease, and the normal-world helpers that call it.
 
 ## High-Level Role
 
-- Linux (the coordinator and the provider's actors) relays bytes and decides
+- The Jetson worker and coordinator relay bytes and decide
   when to call the TA.
 - The TA checks the customer's signed agreement and per-operation intent, signs
   each command for the protected robot controller, verifies the controller's
@@ -21,8 +21,7 @@ and the state of the current lease, and the normal-world helpers that call it.
   measures the TA and OP-TEE and signs fresh evidence for registration and
   every lease opening.
 
-Linux can still deny service, but should not be able to forge receipts or make
-the TA sign a command the customer did not authorize.
+The TA enforces the signed scope. The workstation relay holds the lease co-signing key in the testnet rental. The buyer verifies receipts using the hardware key attested before payment.
 
 ## Directory Layout
 
@@ -37,8 +36,8 @@ the TA sign a command the customer did not authorize.
   - `receipt.c`, `crypto.c`, `attest.c`, `salt.c`, `poseidon2_bn254.c`:
     receipt encoding, the receipt key, the attestation PTA bridge, the
     TA-owned commitment secret and Poseidon2.
-- `host/`: normal-world TEEC helpers used by the coordinator and the
-  provider's actors (`tee_helper`, `prc_lease_helper`) and the separate
+- `host/`: normal-world TEEC helpers used by the Jetson relay worker and
+  coordinator (`tee_helper`, `prc_lease_helper`) and the separate
   commissioning helper (`prc_commission_helper`).
 - `pta/atomic_attestation_optee/`: the attestation PTA overlay for the OP-TEE
   core.
@@ -91,7 +90,7 @@ The dispatcher refuses every other command ID with `TEE_ERROR_NOT_SUPPORTED`.
   `CMD_PRC_LEASE_VERIFY` (signed report to pending receipt),
   `CMD_PRC_LEASE_PENDING_INFO`, `CMD_GET_STATE`, `CMD_CLOSE_JOB`,
   `CMD_PROVIDER_END` and `CMD_ABORT_PENDING_AND_CLOSE` (customer-authorized
-  pending abort; wire format in `protocol/abort/pending_abort.py`).
+  pending abort; wire format in `runtime/cell/tee/ta/include/lease_execution_ta.h`).
 
 See `ta/include/lease_execution_ta.h` for parameters and sizes.
 
@@ -117,7 +116,7 @@ device ID, attestation-key ID, receipt key, Lease Execution TA UUID, signed-head
 measurement, TA runtime measurement, and TEE runtime measurement. The evidence
 suffix fixes algorithm `0x0002`, 64-byte `x || y`, and 64-byte low-s `r || s`.
 There is no split signature, RSA key, legacy-length parser, or generic signing
-surface. See `lease_execution_ta.h` and `platform_attestation.ts` for the shared
+surface. See `lease_execution_ta.h` and `protocol/receipts/platform_attestation.py` for the shared
 offsets and strict host parser.
 
 **Requires:** `CFG_ATTESTATION_PTA=y` in the OP-TEE build. Without this, the PTA session open will fail with `TEE_ERROR_ITEM_NOT_FOUND`.
@@ -142,3 +141,5 @@ The active target profile resolves `TEE_STORAGE_PRIVATE` to REE FS
 commitment secret are confidential and integrity protected, but rollback and
 deletion resistance are not claimed. Secret load failures are fatal; the TA
 does not fall back to an ephemeral value or create a missing key or secret.
+
+See the [hardware guide](../../../device-setup/README.md) for the signed TA, private commissioning inputs, host helpers and production probe.

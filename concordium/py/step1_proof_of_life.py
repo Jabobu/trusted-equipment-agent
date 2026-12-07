@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""Step 1 Proof-of-Life: Real Move A on Jetson OP-TEE TA + Isaac Sim with Aztec OFF.
+"""Step 1 Proof-of-Life: Real Move A on Jetson OP-TEE TA + Isaac Sim.
 
-Proves one job ID end-to-end without Aztec:
+Checks one job from opening to close:
   fresh opening attestation -> co-signed Receipt 0 -> Move A in Isaac Sim ->
   independent controller evidence verification -> co-signed Receipt 1 ->
   terminal close receipt -> TA idle -> v1_bundle export + Python & Node
   buyer_anchored verification.
-
-Leaves secure-leasing-v1-repo, the pinned scene checkout, and Jetson OP-TEE/TA
-binaries untouched.
 """
 from __future__ import annotations
 
@@ -714,7 +711,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--site",
-        default=os.environ.get("LEASE_ACCEPTANCE_SITE", "/home/nuc/secure-leasing-workstation/config/site.json"),
+        default=os.environ.get("LEASE_ACCEPTANCE_SITE", Path.home() / "secure-leasing-workstation/config/site.json"),
     )
     parser.add_argument("--scope-mask", type=int, choices=(1, 3), default=3)
     parser.add_argument("--controller-mode", choices=("headless", "visual", "headless-snapshots"), default="headless")
@@ -740,7 +737,7 @@ def main() -> int:
         controller_proc, ctrl_log = _start_controller(site, run_dir, controller_mode=args.controller_mode,
                                                      snapshot_file=run_dir / "latest.jpg")
 
-        # 2. Launch Aztec-free Jetson TA + ROS 2 relay container
+        # 2. Launch Jetson TA + ROS 2 relay container
         worker_script = REPO_ROOT / "concordium" / "py" / "jetson_relay_worker.py"
         relay = JetsonRelayClient(site, worker_script, run_tag)
         ready = relay.start()
@@ -845,7 +842,6 @@ def main() -> int:
 
         summary = {
             "status": "STEP1_PASSED",
-            "aztec": "off",
             "job_id": job_id_hex,
             "operations": operations,
             "preview_frame_count": preview_frame_count,

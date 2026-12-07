@@ -7,27 +7,31 @@ This guide covers one step of [first-time device setup](../README.md): building 
 | Board state | What to do |
 | --- | --- |
 | **Blank board** (stock Jetson Linux, never commissioned for leasing) | Follow this guide, then continue with [§2.4 onward of the device-setup guide](../README.md#2-custom-op-tee-core-with-the-atomic-attestation-pta). |
-| **Already-commissioned board** (custom core on slot A, signed production TA installed, admission complete) | **Do not re-flash.** Re-flashing replaces the OP-TEE core that the admission ceremony measured, so the existing admission certificate and registration would no longer match it. Verify the boot state only ([Verify the booted image](#5-verify-the-booted-image)) and keep the installed TA and boot chain. The V1 acceptance device is such a board: its TOS image was flashed once during initial commissioning and V1 installation did not re-flash it. |
+| **Already-commissioned board** (custom core on slot A, signed production TA installed, admission complete) | **Do not re-flash.** Re-flashing replaces the OP-TEE core that the admission ceremony measured, so the existing admission certificate and registration would no longer match it. Verify the boot state only ([Verify the booted image](#5-verify-the-booted-image)) and keep the installed TA and boot chain. The deployed cell is already commissioned. |
 
-Re-flashing a commissioned board is a TA/core change in the sense of [`docs/INSTALL.md`](../../docs/INSTALL.md#changing-the-ta-or-release): it needs fresh measurements, a fresh offline admission ceremony and a new registration.
+Reflashing changes the measurements that the buyer verifies. Commission and review the new identity before offering rentals.
 
 ## 1. Inputs
 
 | Input | Source and check |
 | --- | --- |
-| Jetson Linux R36.5 BSP (`Linux_for_Tegra/`) for the Orin Nano developer kit | NVIDIA Jetson Linux download page, under the NVIDIA software license shown there. [`core_build_prepare.py`](../../runtime/cell/installer/core_build_prepare.py) checks the stock `bootloader/tos-optee_t234.img`, `bootloader/standalonemm_optee_t234.bin` and `nv_tegra/tos-scripts/gen_tos_part_img.py` against pinned SHA-256 digests. |
+| Jetson Linux R36.5 BSP (`Linux_for_Tegra/`) for the Orin Nano developer kit | NVIDIA Jetson Linux download page, under the NVIDIA software license shown there. [`core_build_prepare.py`](core_build_prepare.py) checks the stock `bootloader/tos-optee_t234.img`, `bootloader/standalonemm_optee_t234.bin` and `nv_tegra/tos-scripts/gen_tos_part_img.py` against pinned SHA-256 digests. |
 | NVIDIA OP-TEE public source archive for the same release | Extracted from the release's public sources package (BSD-2-Clause OP-TEE plus NVIDIA notices). `core_build_prepare.py` pins the archive SHA-256, the pristine `optee/` tree digest and NVIDIA's `optee_src_build.sh` / `nvcommon_build.sh`. Pristine upstream revision `0eced3cd13e02d49a8025ba51645d5fe93452219`. |
 | Repository source overlay | [`runtime/cell/tee/pta/atomic_attestation_optee/`](../../runtime/cell/tee/pta/atomic_attestation_optee/README.md): the atomic attestation PTA and the reviewed fTPM boot guard, each hash-checked. |
-| AArch64 cross-compiler | NVIDIA's hosted `aarch64--glibc--stable-2022.08-1` toolchain, "(Buildroot 2022.08) 11.3.0", pinned by SHA-256 in [REPRODUCE §8](../../docs/REPRODUCE.md#8-jetson-linux-op-tee-and-arm64-helper-builds). Bootlin's toolchain of the same name differs and lacks the `pkg-config` that the build needs. |
+| AArch64 cross-compiler | NVIDIA's hosted `aarch64--glibc--stable-2022.08-1` toolchain, "(Buildroot 2022.08) 11.3.0", pinned by SHA-256 below. Bootlin's toolchain of the same name differs and lacks the `pkg-config` that the build needs. |
+
+Use the **36.5.2** BSP and BSP Sources downloads from the [NVIDIA Jetson Linux release](https://developer.nvidia.com/embedded/jetson-linux-r3652). Verify the driver package against NVIDIA's release checksums and SHA-256 `752326264c5e16826d3044a78e59ae06109467d37705143b94e664c91a471f47`. Verify the outer `public_sources.tbz2` SHA-256 `4347a718e828edebee0d776d2110870d02a1d5766665d06c0abd3f325b1801d5`. Obtain and use the BSP and binary firmware under the Software License Agreement on the release page. Preserve the corresponding notices for the open-source components.
+
+Download NVIDIA's hosted AArch64 cross-compiler for a Linux x86-64 build host from [`aarch64--glibc--stable-2022.08-1.tar.bz2`](https://developer.nvidia.com/downloads/embedded/l4t/r36_release_v3.0/toolchain/aarch64--glibc--stable-2022.08-1.tar.bz2). NVIDIA publishes no checksum for it. Verify the cross-compiler archive SHA-256 `8af54f268c462b2d0737df8789b5e35db03a2d1ecbec90e20948f66f9244fcdd` before extraction.
 
 Run the [compile/link check](../README.md#2-custom-op-tee-core-with-the-atomic-attestation-pta) first; it proves the overlay builds against the pinned tree before you prepare anything flashable.
 
 ## 2. Prepare the isolated build tree
 
-[`core_build_prepare.py`](../../runtime/cell/installer/core_build_prepare.py) copies the pristine tree to a new directory, applies the overlay and the fTPM guard, enables `CFG_ATTESTATION_PTA=y` and `CFG_JETSON_FTPM_HELPER_PTA=y` in the copied `optee_src_build.sh` (`CFG_TEGRA_FUSE=y` comes from the unchanged platform configuration), and extracts the **stock** secure monitor and OP-TEE DTB from the BSP's stock TOS image. It never modifies the BSP or the pristine tree, and never flashes:
+[`core_build_prepare.py`](core_build_prepare.py) copies the pristine tree to a new directory, applies the overlay and the fTPM guard, enables `CFG_ATTESTATION_PTA=y` and `CFG_JETSON_FTPM_HELPER_PTA=y` in the copied `optee_src_build.sh` (`CFG_TEGRA_FUSE=y` comes from the unchanged platform configuration), and extracts the **stock** secure monitor and OP-TEE DTB from the BSP's stock TOS image. It never modifies the BSP or the pristine tree, and never flashes:
 
 ```sh
-python3 runtime/cell/installer/core_build_prepare.py \
+python3 device-setup/flash/core_build_prepare.py \
   --repo /path/to/clean-checkout \
   --pristine /path/to/extracted-nvidia-optee-sources \
   --bsp /path/to/Linux_for_Tegra \
@@ -49,6 +53,8 @@ CORE_ONLY=1 ./optee_src_build.sh -p t234
 sha256sum optee/build/t234/core/tee-raw.bin
 ```
 
+The build exports `optee/build/t234/export-ta_arm64` for `TA_DEV_KIT_DIR` and `optee/install/t234/usr` for `OPTEE_CLIENT_EXPORT`. Host emulator builds also need a C compiler and OpenSSL 3 development headers.
+
 Pack the new core with the **stock** monitor and DTB extracted in step 2, so that only the OP-TEE OS part of the TOS image changes:
 
 ```sh
@@ -61,7 +67,7 @@ python3 /path/to/Linux_for_Tegra/nv_tegra/tos-scripts/gen_tos_part_img.py \
 sha256sum ./tos.img
 ```
 
-Record the `tee-raw.bin` and `tos.img` digests with the build inputs. The admission measurement policy is later derived from the booted core ([`docs/INSTALL.md`](../../docs/INSTALL.md) and [§6 of the device-setup guide](../README.md#6-offline-admission-ceremony-and-deviceregistry-registration)).
+Record the `tee-raw.bin` and `tos.img` digests with the build inputs. The admission measurement policy is later derived from the booted core.
 
 ## 4. Flash slot A (QSPI only)
 
@@ -88,6 +94,4 @@ systemctl is-active tee-supplicant        # active
 ls -l /dev/tee0                           # present, root:root 0600 before the ACL rule
 ```
 
-Then install [`boot/lease-boot-verify.service`](../boot/lease-boot-verify.service) and keep `nv-l4t-bootloader-config.service` masked as described in the [device-setup guide](../README.md#2-custom-op-tee-core-with-the-atomic-attestation-pta), so firmware capsule updates cannot overwrite the custom slot and every healthy slot-A boot is marked successful. The attestation PTA is exercised by the enrollment capture in [§6](../README.md#6-offline-admission-ceremony-and-deviceregistry-registration), which fails closed if the booted core lacks it.
-
-If the board falls back to slot B, restore slot A as shown in the device-setup guide before any commissioning step.
+Then install [`boot/lease-boot-verify.service`](../boot/lease-boot-verify.service) and keep `nv-l4t-bootloader-config.service` masked as described in the [device-setup guide](../README.md#2-custom-op-tee-core-with-the-atomic-attestation-pta), so firmware capsule updates cannot overwrite the custom slot and every healthy slot-A boot is marked successful.

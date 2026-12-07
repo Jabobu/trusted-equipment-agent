@@ -1,8 +1,9 @@
-# Paid Exclusive Robot Session Spec (Step 2)
+# Paid exclusive robot sessions
 
-## 1. Goals and Constraints
-- Keep all existing V1 files (`aztec/`, `runtime/`, `protocol/`, `lab/`, `tests/`) completely untouched.
-- Keep all existing `concordium/` execution-report functionality and all 43 existing tests passing with zero regressions.
+The deployed rental grants exclusive use of `cell-1` for 0.01 test CCD. A private sponsor pays the network fee. Before signing, the buyer verifies a fresh opening attestation against the operator-endorsed profile and any independently supplied profile. The workstation relay holds the ephemeral ROS co-signing key. The separately supported report purchase is described in [SPEC.md](SPEC.md).
+
+## 1. Deployment constraints
+
 - Follow Cloudflare Workers best practices (`compatibility_date: "2026-12-02"`, `observability.enabled = true`, `observability.traces.enabled = false, observability.logs.invocation_logs = false`, SQLite Durable Objects, bounded response reads, constant-time secret checks, structured JSON logs, zero module-level mutable request state).
 - Keep live availability strictly at `/v1/robots/:robotId/status` — NEVER inside the hash-pinned `agent-card.json`.
 
@@ -23,7 +24,7 @@
   - When `rig_online === false` during `RESERVED`, `IN_USE`, or `CLOSING`, status reports `rig_online: false` and `rig_label: "Offline · Session still held"` without altering booking state.
 
 ## 3. Session-Bound x402 Memo Format
-Shared helper in `concordium/src/payment.mjs` AND `concordium/worker/src/session-payment.mjs`:
+The shared implementation is [session-terms.js](worker/src/browser/session-terms.js). The CLI commits to these fields in this order.
 ```js
 export function sessionPurchaseTerms(origin, robotId, sessionId, jobId, scopeMask, holdExpiresAt, terms, evidence) {
   return {
@@ -46,7 +47,8 @@ export function sessionPurchaseTerms(origin, robotId, sessionId, jobId, scopeMas
   };
 }
 ```
-Memo encoding uses the exact same CBOR `DataBlob` as execution reports (`"x402:" + sha256(JSON.stringify(fields))`, hex prefix `004bd81858477845`).
+The CLI memo uses the same CBOR `DataBlob` as execution reports (`"x402:" + sha256(JSON.stringify(fields))`, hex prefix `004bd81858477845`).
+The browser sponsor flow commits to the v2 terms in the quote URL and signs a prepared transfer with an `x402r:` receipt hash that binds that URL and the sponsor ticket.
 The same 32-byte `job_id` is passed into the Jetson TA's 216-byte signed `PRC-LEASE-AGREEMENT-V1`.
 
 ## 4. Worker Endpoints (`concordium/worker/src/`)
@@ -77,7 +79,7 @@ The same 32-byte `job_id` is passed into the Jetson TA's 216-byte signed `PRC-LE
 
 ## 5. Local Lab Relay (`concordium/py/lab_relay.py`)
 - Outbound HTTPS only (`urllib.request`, no inbound ports).
-- Reuses `concordium/py/jetson_relay_worker.py` and the existing headless Isaac Sim controller (`tools/run_ros2_native.sh`), keeping `secure-leasing-v1-repo` and the pinned scene checkout untouched.
+- Visual mode launches the tracked `visual_ros2_server.py` with Isaac Python and ROS 2 Jazzy. Headless snapshots use the same server. Plain headless mode calls the pinned scene’s `tools/run_ros2_native.sh`. The relay streams `jetson_relay_worker.py` over batch SSH to the commissioned Jetson release.
 - Adaptive combined poll loop (`POST /internal/robots/cell-1/poll`).
 - Before dispatching `open_and_move`, independently verifies the finalized Concordium transaction and memo against `https://wallet-proxy.testnet.concordium.com/v0/submissionStatus/<tx_hash>` (defense in depth).
 - Executes `open_and_move` (reuse verified pre-payment evidence or freshly attest after restart → 216-byte signed agreement with the exact x402-committed `job_id` → Receipt 0 → Move A in Isaac Sim → independent `SceneChecker` check → Receipt 1), keeps TA session open in `IN_USE`, handles `move` (Move B → `SceneChecker` → Receipt 2), and handles `close` (`close_job` → terminal receipt → confirm `ta_state === "idle"`).
@@ -96,4 +98,4 @@ Test all of the following with `node --test`:
 1. Booking state machine: `OFFLINE` rejected (`503`), `AVAILABLE -> RESERVED`, second visitor blocked with `409`, unpaid hold expires back to `AVAILABLE`, settling hold does NOT expire during settlement.
 2. Full session happy path (`AVAILABLE -> RESERVED -> IN_USE -> Move A -> pause -> Move B -> idempotent Move B retry -> CLOSING -> relay idle confirm -> AVAILABLE`), with real `@concordium/web-sdk` signed `TransferWithMemo` + session memo binding + independent gRPC block-item verification + V1 receipt verification.
 3. Security checks: non-holder `403` on Move B / close, wrong `job_id`/`scope_mask` memo rejected before `/verify` & `/settle`, tampered `payTo` triggers `REFUSED_BEFORE_SIGNING` before wallet load, stale heartbeat reports `Offline · Session still held` without dropping `IN_USE`, relay auth rejects invalid/missing `RELAY_TOKEN`.
-4. Existing 43 tests continue to pass with 0 failures and 0 skips.
+Run `npm test` inside `concordium/` for session, report, hardware, sponsor and recovery coverage.

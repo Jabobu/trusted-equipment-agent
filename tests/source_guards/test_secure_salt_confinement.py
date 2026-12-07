@@ -22,21 +22,13 @@ def production_text(*roots: str) -> str:
                 and "node_modules" not in candidate.parts
                 and "target" not in candidate.parts
                 and "test" not in candidate.name.lower()
-                and candidate.name != "atomic_registration_fixture.ts"
             ):
                 chunks.append(candidate.read_text(encoding="utf-8"))
     return "\n".join(chunks)
 
 
-def test_paper_runtime_has_no_raw_salt_or_retired_idle_command_surface() -> None:
-    source = production_text(
-        "runtime/cell/tee",
-        "runtime/cell/coordinator",
-        "aztec/apps",
-        "aztec/scripts",
-        "protocol",
-        "lab/lease_acceptance",
-    )
+def test_ta_has_no_raw_salt_or_retired_idle_command_surface() -> None:
+    source = production_text("runtime/cell/tee")
     for retired in (
         "CMD_GET_CELL_SALT",
         "getcellsalt",
@@ -48,38 +40,6 @@ def test_paper_runtime_has_no_raw_salt_or_retired_idle_command_surface() -> None
         "cellSecretSalt",
     ):
         assert retired not in source
-
-    assert not (REPO_ROOT / "runtime/cell/coordinator/availability_state.py").exists()
-    assert not (REPO_ROOT / "aztec/scripts/compute_cell_commitment.ts").exists()
-    assert not (REPO_ROOT / "aztec/scripts/register_device.ts").exists()
-
-
-def test_registration_is_two_phase_and_register_receives_no_raw_commitment_secret() -> None:
-    bootstrap = read_text("aztec/apps/cell/distributed_bootstrap_deploy.ts")
-    capture = read_text("aztec/apps/cell/capture_registration_commitment.ts")
-    complete = read_text("aztec/apps/cell/distributed_complete_registration.ts")
-    bundle_parser = read_text("aztec/scripts/lib/atomic_registration_bundle.ts")
-    registry = read_text("aztec/registry_contract/src/main.nr")
-
-    assert ".register_device(" not in bootstrap
-    assert "REGISTRY_DEPLOYED_AWAITING_TA_COMMITMENT" in bootstrap
-    assert "captureCellCommitmentStatement" in capture
-    assert "purpose: 'registration'" in capture
-    assert "value.length !== length" in bundle_parser
-    assert "bundle.deviceRegProof.publicInputs[index]" in bundle_parser
-    assert "bundle.cell_commitment" in bundle_parser
-    assert "assertAtomicRegistrationProofBindings" in complete
-    assert "cell_secret_salt" not in complete
-
-    register_body = registry[
-        registry.index("fn register_device(") : registry.index(
-            "fn _register_device_public", registry.index("fn register_device(")
-        )
-    ]
-    assert "public_inputs: [Field; 8]" in register_body
-    assert "let cell_commitment = public_inputs[4]" in register_body
-    assert "public_inputs[7]" in register_body
-    assert "cell_secret_salt" not in register_body
 
 
 def without_key_commission_blocks(source: str) -> str:

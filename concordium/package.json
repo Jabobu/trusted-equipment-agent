@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Concordium Trusted Agents (CIS-8004 badge + MCP + x402 sponsored payments) layer for Accountable Equipment Leasing",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "build": "node worker/build-assets.mjs && node worker/build-browser-assets.mjs",

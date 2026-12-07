@@ -64,7 +64,7 @@
 #define MFG_CELL_COMMITMENT_PURPOSE_REGISTRATION 1
 #define MFG_CELL_COMMITMENT_PURPOSE_OPENING 2
 
-/* Pending-abort control packages (protocol/abort/pending_abort.py). */
+/* Pending-abort control packages (runtime/cell/tee/ta/include/lease_execution_ta.h). */
 #define MFG_Q9_ABORT_AUTH_SIZE        420
 #define MFG_Q9_ABORT_ACK_SIZE         320
 

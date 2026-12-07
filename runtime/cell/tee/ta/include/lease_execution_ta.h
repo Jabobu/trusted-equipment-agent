@@ -86,7 +86,7 @@
  * receipt without updating prev_receipt_hash or sequence, and returns a normal
  * terminal close receipt chained to the last mutually confirmed receipt plus a
  * signed abort acknowledgement. The wire format keeps its original Q9 names
- * (protocol/abort/pending_abort.py).
+ * (see the pending-abort wire sizes below).
  *
  * [in]  memref[0]   Q9AbortPendingAuthorizationV1 (420 bytes)
  * [out] memref[1]   terminal close ReceiptV2 (MFG_RECEIPT_SIZE bytes)
@@ -174,7 +174,7 @@
 /* SHA-256 digest */
 #define MFG_HASH_SIZE       32
 
-/* Pending-abort control packages (protocol/abort/pending_abort.py) */
+/* Pending-abort control packages */
 #define MFG_Q9_ABORT_AUTH_SIZE        420
 #define MFG_Q9_ABORT_AUTH_BODY_SIZE   356
 #define MFG_Q9_ABORT_ACK_SIZE         320

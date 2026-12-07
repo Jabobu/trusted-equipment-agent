@@ -7,7 +7,7 @@
 
 #define MFG_BN254_FIELD_SIZE 32
 
-/* Canonical big-endian encoding under the BN254 scalar-field modulus. */
+/* Canonical inputs encode integers strictly below the BN254 scalar-field modulus in 32 big-endian bytes. */
 bool mfg_bn254_field_is_canonical(
 	const uint8_t value[MFG_BN254_FIELD_SIZE]);
 
