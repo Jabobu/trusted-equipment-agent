@@ -75,7 +75,7 @@ The same 32-byte `job_id` is passed into the Jetson TA's 216-byte signed `PRC-LE
 - `POST /internal/robots/:robotId/poll` — Relay combined heartbeat + command poll (requires `Authorization: Bearer <RELAY_TOKEN>`, constant-time check):
   - Updates rig health (`ta_state`, `controller_ready`, `last_heartbeat_at`) and returns `{ ok: true, booking_state, next_poll_ms, command }` where `next_poll_ms` is `5000` when `AVAILABLE` and `2000` when `RESERVED` / `IN_USE` / `CLOSING`.
 - `POST /internal/robots/:robotId/result` — Relay reports the signed opening evidence for `attest` or the outcome of `open_and_move`, `move`, or `close` (requires `Authorization: Bearer <RELAY_TOKEN>`).
-- `PUT /internal/robots/:robotId/snapshot` (requires `Authorization: Bearer <RELAY_TOKEN>`, max 256 KB JPEG) & `GET /v1/robots/:robotId/snapshot.jpg` — Optional timestamped dashboard snapshot endpoint for Step 3.
+- `PUT /internal/robots/:robotId/snapshot` (requires `Authorization: Bearer <RELAY_TOKEN>`, max 256 KB JPEG) & `GET /v1/robots/:robotId/snapshot.jpg` — Optional timestamped dashboard snapshot endpoint.
 
 ## 5. Local Lab Relay (`concordium/py/lab_relay.py`)
 - Outbound HTTPS only (`urllib.request`, no inbound ports).

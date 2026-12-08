@@ -347,7 +347,7 @@ export async function browserCheckout(panel) {
       busy = true;
       render();
       try { await fn(); }
-      catch (error) { note(error.message); }
+      catch (error) { note(error?.message || String(error)); }
       finally { busy = false; render(); }
     };
   }
@@ -386,6 +386,7 @@ export async function browserCheckout(panel) {
     await applySession(await api(sessions + '/' + saved.session_id + '/close', { secret: saved.secret, body: {} }));
   });
   bindWallet(window.concordium);
+  globalThis.addEventListener?.('concordium#initialized', () => { bindWallet(window.concordium); render(); });
   panel.addEventListener('availability', render);
   if (saved) note('Restoring your session and checking payment…');
   render();

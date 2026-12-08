@@ -3,9 +3,9 @@ export { toSignableSponsorTx } from './browser/session-terms.js';
 
 const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll("'", '&#39;');
 const html = (price, origin, badge, priceMicroCcd, payTo, feePayer) => {
-  const inspectPrompt = `Inspect ${origin} on Concordium testnet. Use read-only requests and spend 0 CCD. Verify badge #1655 and its pinned Agent Card through Concordium’s registry. Pick a completed cell-1 lease from /v1/robots/cell-1/status and fetch its evidence at /v1/robots/cell-1/sessions/{session_id}.
+  const inspectPrompt = `Inspect ${origin} on Concordium testnet. Use read-only requests and spend 0 CCD. Verify badge #1655 and its pinned Agent Card through Concordium’s registry. Inspect the filmed cell-1 lease at /v1/robots/cell-1/sessions/5fc8f2c122521244aff97959908f585b396ce61e7c83340a3203455952a8cf44 (or pick another completed lease from /v1/robots/cell-1/status).
 
-Verify the Jetson’s signed opening attestation against the registered hardware profile. Use the receipt public key in that attestation to verify the closing receipt’s signature for the same lease. Tell me which moves completed, how much the buyer paid, and whether the signature verified. Link the finalized payment and session evidence. If any evidence is missing or a check fails, tell me which one.`;
+Verify the Jetson’s signed opening attestation against the registered hardware profile, check the finalized Concordium payment and v2 lease memo, and use the receipt public key in that attestation to verify the closing receipt’s signature and every intermediate move receipt for the same lease. Tell me which moves completed, how much the buyer paid, and whether every signature verified. Link the finalized payment and session evidence. If any evidence is missing or a check fails, tell me which one.`;
   const rentPrompt = `Find the Trusted Equipment Leasing Agent in Concordium’s testnet registry, badge #1655. I want one Move A and one Move B on cell-1.
 
 Before paying, verify the registered service and payout wallet, check that the cell is free, and challenge the Jetson against my saved hardware profile in this folder. If the profile is missing, the cell is busy, or any check fails, stop before signing.
@@ -72,11 +72,11 @@ button:disabled{opacity:.5;cursor:default}#wallet-account{overflow-wrap:anywhere
 <small>Have your funded testnet buyer wallet and saved <a href="/hardware-profile.cell-1.json" download="hardware-profile.cell-1.json">cell-1 hardware profile</a> ready. One lease covers both moves (<code>rent --scope 3</code>).</small>
 <pre class="prompt" id="rent-prompt">${esc(rentPrompt)}</pre></div>
 </section>
-<section><h2>Recent sessions</h2><ol id="recent"></ol></section></main>
+<section><h2>Recent sessions</h2><p><small>Reference filmed lease (2m 49s video): <a href="https://ccdexplorer.io/testnet/transaction/212606fc96e9fad0fe8bacac082d247765c727e336cf312405ffdb656a97fcec">Finalized payment ↗</a> · <a href="/v1/robots/cell-1/sessions/5fc8f2c122521244aff97959908f585b396ce61e7c83340a3203455952a8cf44">Signed session JSON ↗</a></small></p><ol id="recent"></ol></section></main>
 <script src="/dashboard.js" defer></script><script type="module" src="/checkout.js"></script></html>`;
 };
 export function dashboard(priceMicroCcd, origin = 'https://trusted-equipment-agent.jabobu.workers.dev', badge = 'JyP9W8fzBUqMm3agL4cpQ', payTo, feePayer) {
   return new Response(html((Number(priceMicroCcd) / 1e6).toLocaleString('en-US', { maximumFractionDigits: 6 }), origin, badge, priceMicroCcd, payTo, feePayer), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache',
-    'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self' https://agent-registry-mcp.concordium.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    'content-security-policy': "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self' https://agent-registry-mcp.concordium.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     'x-content-type-options': 'nosniff' } });
 }

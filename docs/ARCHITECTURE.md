@@ -1,6 +1,6 @@
 # How a rental is authorized and verified
 
-The Concordium transfer pays for exclusive time on one simulated robot arm. One SQLite Durable Object per robot owns the booking. The physical trust boundary consists of a Jetson Orin Nano running OP-TEE, a separately commissioned controller identity, and a workstation running the pinned Isaac Sim scene. [Recorded rental and verification inputs](SUBMISSION.md)
+The Concordium transfer pays for exclusive time on one simulated robot arm. One SQLite Durable Object per robot owns the booking. The physical trust boundary consists of a Jetson Orin Nano running OP-TEE, a separately commissioned controller identity, and a workstation running the pinned Isaac Sim scene. [Recorded rental and verification inputs](VERIFICATION.md)
 
 | Stage | Decision and evidence |
 | --- | --- |
@@ -18,6 +18,6 @@ The historical “Manufacturing TA” and the Lease Execution TA have the same a
 
 ## What the evidence establishes
 
-With the tracked public inputs, a reviewer can verify the archived signatures and chain offline. With a downloaded session, the opening challenge, buyer-held profile and terminal hash bind the recorded rental to its receipt key. Current badge status and transaction finality require registry and ledger access. The board’s development signing key and REE-backed storage limit protection against a privileged operator and rollback. Mainnet deployment requires independent device certification, buyer custody of the co-signing key, rollback-resistant storage, and a receipt-based escrow and dispute mechanism. [Production gates](CONCORDIUM_GO_LIVE_PLAN.md)
+With the tracked public inputs, a reviewer can verify the archived signatures and chain offline. With a downloaded session, the opening challenge, buyer-held profile and terminal hash bind the recorded rental to its receipt key. Current badge status and transaction finality require registry and ledger access. The board’s development signing key and REE-backed storage limit protection against a privileged operator and rollback. Moving to mainnet adds production hardware security (Secure Boot and rollback-resistant storage), mainnet KYB and OEM enrollment, fee-sponsored CCD or active regulated stablecoin settlement with post-close anchors, buyer custody of move-signing keys, and receipt-backed escrow as outside operators join. [Go-live plan](CONCORDIUM_GO_LIVE_PLAN.md)
 
 Physical dispatch requires a commissioned board, a signed TA, controller keys, a pinned scene, Isaac and ROS. The public source manifest describes the approved inputs. A private deployment manifest records the installed identities. The remote release and the workstation checkout have separate lifecycles. [Board prerequisites](../device-setup/README.md) · [Site configuration example](../concordium/systemd/site.example.json)

@@ -32,6 +32,7 @@ function details(s){
   if(value)list.append(tag('dt',key),tag('dd',value));
  }
  if(s.transaction){const link=tag('a','View finalized transfer ↗');link.href='https://ccdexplorer.io/testnet/transaction/'+encodeURIComponent(s.transaction);const dd=tag('dd','');dd.append(link);list.append(tag('dt','Payment'),dd)}
+ if(s.session_id){const link=tag('a','View signed session JSON ↗');link.href='/v1/robots/cell-1/sessions/'+encodeURIComponent(s.session_id);const dd=tag('dd','');dd.append(link);list.append(tag('dt','Evidence'),dd)}
  return list;
 }
 function availability(ready){

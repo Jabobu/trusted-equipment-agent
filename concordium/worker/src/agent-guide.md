@@ -19,7 +19,7 @@ Rent exclusive access to **Robot cell 01** (`cell-1`): an NVIDIA Jetson Orin Nan
 
 1. Verify badge `#1655` and the pinned Agent Card SHA-256 against Concordium's public registry:
    - `GET https://agent-registry-mcp.concordium.com/v1/check-badge/{{badgeTokenAddress}}`
-   - Confirm `badge_valid: true`, `issues: []`, and `on_chain.owner_account === "{{payTo}}"`.
+   - Confirm `badge_valid: true`, `issues: []`, and that the authorized payout wallet (registered `agent_wallet` when set, falling back to `owner_account`, matching the pinned card's `agentWallet`) equals `"{{payTo}}"`.
 2. Read live cell status and completed session history:
    - `GET {{origin}}/v1/robots/cell-1/status`
 3. Inspect any completed session's on-chain payment link, `SceneChecker` verdicts, and Jetson OP-TEE `ReceiptV2` + `PlatformAttestationV1` bundle:
@@ -61,7 +61,7 @@ From the repository’s `concordium/` directory, run `npm ci` with Node 24. Expo
 
 - To authorize **both Move A and Move B** under the same `{{priceCcd}} test CCD` payment, pass `--scope 3` to `rent`, run `node src/session-client.mjs move --session "$SID" --move B`, and then run `close --session "$SID"`.
 - The buyer CLI verifies the CIS-8004 badge via Concordium MCP, checks `payTo` and `feePayer`, and enforces `MAX_MICRO_CCD` before signing. If the payment is interrupted, use the session ID printed by the CLI to resume `rent --session <session_id>` with the same buyer configuration and profile. The private journal is in `DATA_DIR/sessions/<session_id>.json`.
-- For a timed demo, recheck `status` if `rent` reports that the cell is busy. A real unpaid reservation expires after two minutes.
+- If `rent` reports that the cell is busy, recheck `status` or pass `--wait`. Unpaid reservations expire after two minutes.
 - **Optional payee check (0 CCD).** `SERVER_URL={{origin}} BADGE_TOKEN_ADDRESS={{badgeTokenAddress}} node src/session-client.mjs refuse-demo --tamper-payto 3u5btHyA4CEUnoLuKKNbw7bJu7qWtE6yjowDXAJWcGTGstQrXa` requests a deliberately mismatched quote. The buyer returns `REFUSED_BEFORE_SIGNING` before wallet access, and the probe leaves the booking state unchanged.
 
 ---

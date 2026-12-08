@@ -17,14 +17,14 @@
     {
       "name": "assets.mjs",
       "type": "application/javascript+module",
-      "bytes": 18199,
-      "sha256": "e821c79b388acd6dc1073715c42f35cfee074e2091ec40b05945e3f33c623b81"
+      "bytes": 18318,
+      "sha256": "84053fdca34d9638136a872ec470a725ced9450e25b32c9ba15d2ab3612e4577"
     },
     {
       "name": "browser-assets.mjs",
       "type": "application/javascript+module",
-      "bytes": 43664,
-      "sha256": "dd63df8a46a087c3b70fa84a11f92c1473934b9d892ef65e9ae0d51cd123191c"
+      "bytes": 44013,
+      "sha256": "6a10fada303c00a7727691cd4a43e757ce8bc06639750c75df4fcac57f24720b"
     },
     {
       "name": "browser/attestation.js",
@@ -41,8 +41,8 @@
     {
       "name": "dashboard.mjs",
       "type": "application/javascript+module",
-      "bytes": 10108,
-      "sha256": "ea54b6f1b3d068e92c149b93a8ea2be4717a7859d9cb67b28049f09af01ce99e"
+      "bytes": 10629,
+      "sha256": "a4fdf9db939c27942a39a7ecd611db40d0c06e97af91982542830014bf787ea2"
     },
     {
       "name": "index.mjs",

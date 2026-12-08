@@ -15,6 +15,7 @@
     "server": "node src/report-server.mjs",
     "customer": "node src/customer-agent.mjs",
     "session": "node src/session-client.mjs",
+    "verify-session": "node src/verify-session.mjs",
     "relay": "python3 py/lab_relay.py"
   },
   "dependencies": {

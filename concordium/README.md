@@ -1,6 +1,6 @@
 # Rent the Concordium robot cell
 
-The deployed buyer pays 0.01 test CCD for one exclusive session. The SQLite Durable Object allocates the cell and the private rental sponsor pays the network fee. Inspect the recorded rental for free or follow the buyer guide for live checkout. [Submission and recorded evidence](../docs/SUBMISSION.md) · [Buyer guide](https://trusted-equipment-agent.jabobu.workers.dev/agent-guide.md)
+The deployed buyer pays 0.01 test CCD for one exclusive session. The SQLite Durable Object allocates the cell and the private rental sponsor pays the network fee. Inspect the recorded rental for free or follow the buyer guide for live checkout. [Recorded lease verification](../docs/VERIFICATION.md) · [Buyer guide](https://trusted-equipment-agent.jabobu.workers.dev/agent-guide.md)
 
 ## Run the checks
 
@@ -52,7 +52,7 @@ From `concordium/`, run `docker compose -f facilitator/compose.yml logs ccd-spon
 
 Keep the private site JSON outside Git. Set `--site` to its path, set `LEASE_ACCEPTANCE_SITE`, or place it at `~/secure-leasing-workstation/config/site.json`, in that order of precedence. Fill the deployment-specific paths and pins in the [site example](systemd/site.example.json).
 
-On the lab workstation, activate the Step 1 Python environment and export
+On the lab workstation, activate the configured Python environment and export
 `SERVER_URL` (the HTTPS Worker origin), `PAY_TO`, `FEE_PAYER`, `RENTAL_HOLD_KEY` and the same
 `RELAY_TOKEN`. Run `python py/lab_relay.py --controller-mode visual` from `concordium/`
 (or `--controller-mode headless-snapshots` / `headless` when no X11 `DISPLAY` is attached).
@@ -74,7 +74,7 @@ On the lab workstation, activate the Step 1 Python environment and export
   for a user service unit that keeps `lab_relay.py --controller-mode visual` running under
   `graphical-session.target` with `Restart=on-failure` and a mode-0600 `.secrets/relay.env`.
 
-See [`DEMO_SCRIPT.md`](DEMO_SCRIPT.md) for the ≤3-minute live demo walkthrough.
+See the [2m 49s recorded run](https://www.youtube.com/watch?v=pL_Bt6ILj4Q) and [recorded lease verification](../docs/VERIFICATION.md) for the end-to-end walkthrough.
 
 In the buyer environment, set the registered Worker origin, badge and wallet
 as for the report buyer. Run these commands from `concordium/` with Node 24.
@@ -87,7 +87,7 @@ npm run session -- close --session SESSION_ID
 npm run session -- refuse-demo --tamper-payto OTHER_TESTNET_ADDRESS
 ```
 
-`refuse-demo` requests a deliberately mismatched payee quote. The buyer returns `REFUSED_BEFORE_SIGNING` before wallet access, and the probe leaves the booking state unchanged. For a timed demo, use `rent` and recheck `status` if the cell is busy. Add `--wait` to retry temporary unavailability.
+`refuse-demo` requests a deliberately mismatched payee quote. The buyer returns `REFUSED_BEFORE_SIGNING` before wallet access, and the probe leaves the booking state unchanged. If `rent` reports the cell is busy, recheck `status` or pass `--wait` to retry temporary unavailability.
 
 The Agent Card at `/.well-known/agent-card.json` advertises the read-only A2A 0.3 JSON-RPC endpoint at `/a2a`. A `message/send` request returns the report index and, on the Worker, booking status, reservation and buyer-guide URLs.
 

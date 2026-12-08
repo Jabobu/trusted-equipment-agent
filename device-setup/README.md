@@ -1,6 +1,6 @@
 # Jetson and controller setup
 
-The free judge checks run on a host with the public files. Dispatch requires a separately commissioned Jetson Orin Nano, signed production TA, protected controller keys, site policy, commissioned manifest and a ROS 2 Jazzy link to the Isaac workstation. The deployment uses the Jetson’s installed release. [Judge instructions](../docs/SUBMISSION.md) · [Site inputs](../concordium/systemd/site.example.json)
+Read-only inspection and local verification run on any host with the public files. Physical dispatch requires a separately commissioned Jetson Orin Nano, signed production TA, protected controller keys, site policy, commissioned manifest and a ROS 2 Jazzy link to the Isaac workstation. The deployment uses the Jetson’s installed release. [Recorded lease verification](../docs/VERIFICATION.md) · [Site inputs](../concordium/systemd/site.example.json)
 
 ## 1. Prerequisites
 

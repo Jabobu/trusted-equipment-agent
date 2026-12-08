@@ -353,7 +353,7 @@ test('legacy snapshot migrates in place and stale preview PUTs preserve checked 
 test('dashboard follows motion cadence and swaps only the newest loaded snapshot', async t => {
   const service = setup(t);
   const page = await service.req('/');
-  assert.match(page.headers.get('content-security-policy'), /script-src 'self';/);
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self' 'wasm-unsafe-eval';/);
   assert.doesNotMatch(await page.text(), /<script(?:\s[^>]*)?>(?!<\/script>)/);
   const script = await (await service.req('/dashboard.js')).text();
   const elements = new Map(), images = [];
